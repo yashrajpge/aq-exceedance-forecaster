@@ -1,0 +1,337 @@
+package exceedance;
+
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The whole suite. Run with:
+ *
+ *   javac -d out $(find src -name '*.java') && java -cp out exceedance.TestSuite
+ *
+ * No test framework: the project ships with no dependencies, and a failed
+ * assertion should stop the run with the reason, not scroll past it.
+ */
+public final class TestSuite {
+    private static int passed = 0;
+    private static final List<String> failures = new ArrayList<>();
+
+    public static void main(String[] args) throws Exception {
+        csvParsesFixture();
+        csvRejectsBadHeader();
+        csvRejectsNonNumericMean();
+        featuresUseOnlyPriorDays();
+        featuresSkipWarmup();
+        dayOfYearIsCorrect();
+        logisticSeparatesSyntheticData();
+        logisticIsDeterministic();
+        metricsAucOnKnownCases();
+        metricsAveragePrecisionOnKnownCase();
+        metricsBrierAndRates();
+        modelRoundTripsThroughDisk();
+        modelExceedsAtHalf();
+        parseFeaturesAcceptsArrayAndNamedForm();
+        parseFeaturesRejectsBadInput();
+        serverAnswersHealthAndScore();
+        holdoutReportUsesTrainedWeights();
+
+        System.out.println();
+        if (failures.isEmpty()) {
+            System.out.println("all " + passed + " checks passed");
+        } else {
+            System.out.println(passed + " passed, " + failures.size() + " failed:");
+            for (String f : failures) System.out.println("  - " + f);
+            System.exit(1);
+        }
+    }
+
+    // --- Csv -----------------------------------------------------------------
+
+    static void csvParsesFixture() throws IOException {
+        Path file = Files.createTempFile("daily", ".csv");
+        Files.writeString(file, "station,date,mean,samples\n5631,2026-09-02,41.5,24\n5631,2026-09-01,38.0,24\n",
+                StandardCharsets.UTF_8);
+        Map<String, List<Day>> series = Csv.readDaily(file);
+        check("csv: one station", series.size() == 1);
+        List<Day> days = series.get("5631");
+        check("csv: two rows", days.size() == 2);
+        check("csv: sorted by date", days.get(0).date.equals("2026-09-01") && days.get(1).date.equals("2026-09-02"));
+        check("csv: mean parsed", Math.abs(days.get(0).mean - 38.0) < 1e-9);
+    }
+
+    static void csvRejectsBadHeader() throws IOException {
+        Path file = Files.createTempFile("daily", ".csv");
+        Files.writeString(file, "station,day,value\n", StandardCharsets.UTF_8);
+        check("csv: bad header throws", throwsIo(() -> Csv.readDaily(file)));
+    }
+
+    static void csvRejectsNonNumericMean() throws IOException {
+        Path file = Files.createTempFile("daily", ".csv");
+        Files.writeString(file, "station,date,mean,samples\n5631,2026-09-01,NA,24\n", StandardCharsets.UTF_8);
+        check("csv: non-numeric mean throws", throwsIo(() -> Csv.readDaily(file)));
+    }
+
+    // --- Features -------------------------------------------------------------
+
+    static void featuresUseOnlyPriorDays() {
+        List<Day> series = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            String date = String.format("2026-09-%02d", i + 1 > 30 ? 30 : i + 1);
+            series.add(new Day("s", String.format("2026-09-%02d", Math.min(30, i + 1)), 10 + i));
+        }
+        List<Sample> samples = Features.build(series, 35);
+        check("features: one sample per day after warmup", samples.size() == series.size() - Features.WARMUP_DAYS);
+        Sample first = samples.get(0);
+        // day index 14 has value 24; yesterday is index 13 -> 23
+        check("features: yesterday", Math.abs(first.features[0] - 23) < 1e-9);
+        check("features: mean of last 3", Math.abs(first.features[1] - 22) < 1e-9);
+        check("features: mean of last 7", Math.abs(first.features[2] - 20) < 1e-9);
+        check("features: max of last 7", Math.abs(first.features[3] - 23) < 1e-9);
+        check("features: mean of the week before", Math.abs(first.features[4] - 13) < 1e-9);
+        check("features: label from the day itself", first.label == 0);
+    }
+
+    static void featuresSkipWarmup() {
+        List<Day> series = new ArrayList<>();
+        for (int i = 0; i < 13; i++) series.add(new Day("s", String.format("2026-09-%02d", i + 1), 50));
+        check("features: nothing before warmup", Features.build(series, 35).isEmpty());
+    }
+
+    static void dayOfYearIsCorrect() {
+        check("doy: first of january", Features.dayOfYear("2026-01-01") == 1);
+        check("doy: end of february", Features.dayOfYear("2026-02-28") == 59);
+        check("doy: end of year", Features.dayOfYear("2026-12-31") == 365);
+        check("doy: first of october", Features.dayOfYear("2026-10-01") == 274);
+    }
+
+    // --- Logistic -------------------------------------------------------------
+
+    static void logisticSeparatesSyntheticData() {
+        List<Sample> samples = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            double level = i;
+            double[] x = {level, level, level, level, level, 0, 1};
+            samples.add(new Sample(x, level > 20 ? 1 : 0, "s", "2026-09-01"));
+        }
+        Logistic model = new Logistic(Features.COUNT).train(samples, 0.5, 2000, 1e-3);
+        double low = model.probability(new double[] {2, 2, 2, 2, 2, 0, 1});
+        double high = model.probability(new double[] {38, 38, 38, 38, 38, 0, 1});
+        check("logistic: low level scores low", low < 0.1);
+        check("logistic: high level scores high", high > 0.9);
+        check("logistic: probabilities stay in range", low > 0 && high < 1);
+    }
+
+    static void logisticIsDeterministic() {
+        List<Sample> samples = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            double level = (i * 7) % 30;
+            double[] x = {level, level * 0.9, level * 0.8, level + 2, level * 0.5, 0.1, -0.9};
+            samples.add(new Sample(x, level > 15 ? 1 : 0, "s", "2026-09-01"));
+        }
+        Logistic a = new Logistic(Features.COUNT).train(samples, 0.3, 500, 1e-3);
+        Logistic b = new Logistic(Features.COUNT).train(samples, 0.3, 500, 1e-3);
+        double[] wa = a.weights();
+        double[] wb = b.weights();
+        boolean same = wa.length == wb.length;
+        for (int i = 0; same && i < wa.length; i++) same = wa[i] == wb[i];
+        check("logistic: training is deterministic", same && a.bias() == b.bias());
+    }
+
+    // --- Metrics --------------------------------------------------------------
+
+    static void metricsAucOnKnownCases() {
+        double perfect = Metrics.auc(new double[] {0.1, 0.4, 0.6, 0.9}, new int[] {0, 0, 1, 1});
+        check("auc: perfect ranking is 1.0", Math.abs(perfect - 1.0) < 1e-9);
+        double inverted = Metrics.auc(new double[] {0.9, 0.6, 0.4, 0.1}, new int[] {0, 0, 1, 1});
+        check("auc: inverted ranking is 0.0", Math.abs(inverted) < 1e-9);
+        double ties = Metrics.auc(new double[] {0.5, 0.5, 0.5, 0.5}, new int[] {0, 1, 0, 1});
+        check("auc: all ties is 0.5", Math.abs(ties - 0.5) < 1e-9);
+        double known = Metrics.auc(new double[] {0.1, 0.2, 0.3, 0.4}, new int[] {0, 1, 0, 1});
+        check("auc: known pairwise case", Math.abs(known - 0.75) < 1e-9);
+        check("auc: one class only is undefined", Double.isNaN(Metrics.auc(new double[] {0.1, 0.2}, new int[] {1, 1})));
+    }
+
+    static void metricsAveragePrecisionOnKnownCase() {
+        double ap = Metrics.averagePrecision(new double[] {0.9, 0.8, 0.7, 0.1}, new int[] {1, 0, 1, 0});
+        // ranking: 1,0,1,0 -> precision at each hit: 1/1, 2/3 -> AP = 0.5*1 + 0.5*0.6667
+        check("ap: known case", Math.abs(ap - (0.5 + 0.5 * (2.0 / 3.0))) < 1e-9);
+    }
+
+    static void metricsBrierAndRates() {
+        double[] probs = {0.9, 0.1, 0.4, 0.6};
+        int[] labels = {1, 0, 1, 0};
+        check("brier: known value", Math.abs(Metrics.brier(probs, labels) - (0.01 + 0.01 + 0.36 + 0.36) / 4) < 1e-9);
+        check("recall: one of two positives at 0.5", Math.abs(Metrics.recall(probs, labels) - 0.5) < 1e-9);
+        check("precision: one of two predicted at 0.5", Math.abs(Metrics.precision(probs, labels) - 0.5) < 1e-9);
+        check("logloss: positive and finite", Metrics.logLoss(probs, labels) > 0);
+        String calibration = Metrics.calibration(probs, labels);
+        check("calibration: five bins", calibration.split("\n").length == 5);
+    }
+
+    // --- Model ----------------------------------------------------------------
+
+    static void modelRoundTripsThroughDisk() throws IOException {
+        List<Sample> samples = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            double level = (i * 5) % 40;
+            double[] x = {level, level, level * 0.9, level + 3, level * 0.4, 0.2, -0.8};
+            samples.add(new Sample(x, level > 18 ? 1 : 0, "s", "2026-09-01"));
+        }
+        Logistic logistic = new Logistic(Features.COUNT).train(samples, 0.4, 800, 1e-3);
+        Model original = new Model(35, logistic, "test fixture");
+        Path file = Files.createTempFile("model", ".txt");
+        original.save(file);
+        Model loaded = Model.load(file);
+        double[] probe = {12, 14, 15, 19, 9, 0.1, -0.9};
+        check("model: threshold survives the round trip", loaded.threshold == 35);
+        check("model: provenance survives", loaded.provenance.equals("test fixture"));
+        check("model: probabilities match",
+                Math.abs(loaded.logistic.probability(probe) - original.logistic.probability(probe)) < 1e-12);
+        check("model: saved file is readable text",
+                Files.readString(file).startsWith("# aq-exceedance-forecaster model"));
+    }
+
+    static void modelExceedsAtHalf() {
+        double[] flat = new double[Features.COUNT];
+        double[] ones = {1, 1, 1, 1, 1, 1, 1};
+        Logistic below = new Logistic(Features.COUNT);
+        below.setParameters(flat, -1.0);
+        below.setScalers(flat, ones);
+        check("model: probability below half is not an exceedance", !new Model(35, below, "flat").exceeds(new double[7]));
+
+        Logistic above = new Logistic(Features.COUNT);
+        above.setParameters(flat, 1.0);
+        above.setScalers(flat, ones);
+        Model model = new Model(35, above, "flat");
+        check("model: probability above half is an exceedance", model.exceeds(new double[7]));
+        check("model: threshold is carried for the caller", model.threshold == 35);
+    }
+
+    // --- Server ---------------------------------------------------------------
+
+    static void parseFeaturesAcceptsArrayAndNamedForm() {
+        double[] fromArray = Server.parseFeatures("{\"features\":[1,2,3,4,5,0,1]}");
+        check("parse: array form", fromArray.length == 7 && Math.abs(fromArray[4] - 5) < 1e-9);
+        double[] fromNames = Server.parseFeatures(
+                "{\"yesterday\":40,\"mean3\":38,\"mean7\":36,\"max7\":44,\"prior7\":30,\"dayOfYear\":274}");
+        check("parse: named form builds the same layout",
+                fromNames.length == 7 && Math.abs(fromNames[0] - 40) < 1e-9 && Math.abs(fromNames[3] - 44) < 1e-9);
+        check("parse: day of year becomes sine and cosine",
+                Math.abs(fromNames[5] - Math.sin(2 * Math.PI * 274 / 365.0)) < 1e-9
+                        && Math.abs(fromNames[6] - Math.cos(2 * Math.PI * 274 / 365.0)) < 1e-9);
+    }
+
+    static void parseFeaturesRejectsBadInput() {
+        check("parse: empty body rejected", throwsIllegal(() -> Server.parseFeatures("")));
+        check("parse: wrong feature count rejected", throwsIllegal(() -> Server.parseFeatures("{\"features\":[1,2]}")));
+        check("parse: non-number rejected", throwsIllegal(() -> Server.parseFeatures("{\"features\":[1,2,3,4,5,6,x]}")));
+        check("parse: missing named field rejected", throwsIllegal(() -> Server.parseFeatures("{\"yesterday\":1}")));
+        check("parse: day of year range checked", throwsIllegal(() -> Server.parseFeatures(
+                "{\"yesterday\":1,\"mean3\":1,\"mean7\":1,\"max7\":1,\"prior7\":1,\"dayOfYear\":400}")));
+    }
+
+    static void serverAnswersHealthAndScore() throws Exception {
+        Logistic logistic = new Logistic(Features.COUNT);
+        logistic.setParameters(new double[] {0.5, 0.5, 0.5, 0.5, 0.5, 0, 0}, 0.0);
+        logistic.setScalers(new double[] {20, 20, 20, 20, 20, 0, 0}, new double[] {10, 10, 10, 10, 10, 1, 1});
+        Model model = new Model(35, logistic, "server fixture");
+        HttpServer server = new Server(model).start(0);
+        int port = server.getAddress().getPort();
+        HttpClient client = HttpClient.newHttpClient();
+        try {
+            HttpResponse<String> health = client.send(
+                    HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/health")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            check("server: health is 200", health.statusCode() == 200);
+            check("server: health names the threshold", health.body().contains("\"threshold\":35.0"));
+
+            HttpResponse<String> score = client.send(
+                    HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/score"))
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"features\":[60,60,60,60,60,0,0]}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            check("server: score is 200", score.statusCode() == 200);
+            check("server: score returns a probability and a verdict",
+                    score.body().contains("\"probability\"") && score.body().contains("\"exceedance\":true"));
+
+            HttpResponse<String> bad = client.send(
+                    HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/score"))
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"features\":[]}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            check("server: bad body is a 400 with a message", bad.statusCode() == 400 && bad.body().contains("\"error\""));
+
+            HttpResponse<String> wrongMethod = client.send(
+                    HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/score")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            check("server: GET on score is 405", wrongMethod.statusCode() == 405);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    // --- End to end -----------------------------------------------------------
+
+    static void holdoutReportUsesTrainedWeights() throws IOException {
+        Path data = Files.createTempFile("daily", ".csv");
+        StringBuilder csv = new StringBuilder("station,date,mean,samples\n");
+        for (int i = 0; i < 40; i++) {
+            int day = i + 1;
+            String date = String.format("2026-09-%02d", Math.min(30, day));
+            if (day > 30) date = String.format("2026-10-%02d", day - 30);
+            double level = 20 + (i % 5) * 6;
+            csv.append("s,").append(date).append(',').append(level).append(",24\n");
+        }
+        Files.writeString(data, csv.toString(), StandardCharsets.UTF_8);
+        Map<String, List<Day>> series = Csv.readDaily(data);
+        List<Sample> samples = Features.build(series.get("s"), 35);
+        Logistic logistic = new Logistic(Features.COUNT).train(samples, 0.5, 500, 1e-3);
+        Model model = new Model(35, logistic, "e2e");
+        String report = Main.report(model, samples, "test holdout");
+        check("report: names the three forecasts",
+                report.contains("logistic model") && report.contains("rule: yesterday>x") && report.contains("climatology"));
+        check("report: prints the prevalence", report.contains("exceedance prevalence"));
+    }
+
+    // --- tiny harness ---------------------------------------------------------
+
+    private static void check(String name, boolean condition) {
+        if (condition) {
+            passed++;
+        } else {
+            failures.add(name);
+        }
+    }
+
+    private static boolean throwsIo(IoBody body) {
+        try {
+            body.run();
+            return false;
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    private static boolean throwsIllegal(Runnable body) {
+        try {
+            body.run();
+            return false;
+        } catch (IllegalArgumentException e) {
+            return true;
+        }
+    }
+
+    private interface IoBody {
+        void run() throws IOException;
+    }
+}
