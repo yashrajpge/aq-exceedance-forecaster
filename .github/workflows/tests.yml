@@ -1,0 +1,28 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile
+        run: |
+          mkdir -p out
+          javac -Xlint:all -d out $(find src -name '*.java')
+      - name: Test suite
+        run: java -cp out exceedance.TestSuite
+      - name: Train and report the holdout
+        run: java -cp out exceedance.Main train --data data/daily.csv --model models/model.txt --threshold 35 --split 2026-10-01
+      - name: The committed model is reproducible from the committed data
+        run: |
+          java -cp out exceedance.Main train --data data/daily.csv --model /tmp/fresh.txt --threshold 35 --split 2026-10-01 > /tmp/train.log
+          diff -u models/model.txt /tmp/fresh.txt && echo "committed model matches a fresh fit byte for byte"
