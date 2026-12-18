@@ -22,6 +22,8 @@ jobs:
         run: java -cp out exceedance.TestSuite
       - name: Train and report the holdout
         run: java -cp out exceedance.Main train --data data/daily.csv --model models/model.txt --threshold 35 --split 2026-10-01
+      - name: Walk-forward backtest
+        run: java -cp out exceedance.Main backtest --data data/daily.csv --model models/model.txt --split 2026-10-01
       - name: The committed model is reproducible from the committed data
         run: |
           java -cp out exceedance.Main train --data data/daily.csv --model /tmp/fresh.txt --threshold 35 --split 2026-10-01 > /tmp/train.log
