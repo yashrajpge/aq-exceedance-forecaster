@@ -10,9 +10,11 @@ import java.util.Map;
 /**
  * Command line entry point.
  *
- *   train --data data/daily.csv --model models/model.txt [--threshold 35] [--split 2026-10-01]
- *   eval  --data data/daily.csv --model models/model.txt [--threshold 35] [--split 2026-10-01]
- *   serve --model models/model.txt [--port 8080]
+ *   train    --data data/daily.csv --model models/model.txt [--threshold 35] [--split 2026-10-01]
+ *   eval     --data data/daily.csv --model models/model.txt [--threshold 35] [--split 2026-10-01]
+ *   backtest --data data/daily.csv --model models/model.txt [--split 2026-10-01]
+ *            [--window 60] [--refit-every 7] [--half-life 30]
+ *   serve    --model models/model.txt [--port 8080]
  *
  * train fits on every day before the split date and reports the held-out
  * numbers, so the printed table is an out-of-sample result, not a fit score.
@@ -20,7 +22,7 @@ import java.util.Map;
 public final class Main {
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
-            System.out.println("usage: train|eval|serve [options]");
+            System.out.println("usage: train|eval|backtest|serve [options]");
             System.exit(2);
         }
         String command = args[0];
@@ -61,6 +63,30 @@ public final class Main {
                 List<Sample> all = new ArrayList<>();
                 for (List<Day> s : series.values()) all.addAll(Features.build(s, model.threshold));
                 System.out.println(report(model, from(all, split), "holdout (on/after " + split + ")"));
+                break;
+            }
+            case "backtest": {
+                Model staticModel = Model.load(modelPath);
+                Map<String, List<Day>> series = Csv.readDaily(data);
+                List<Sample> all = new ArrayList<>();
+                for (List<Day> s : series.values()) all.addAll(Features.build(s, staticModel.threshold));
+                List<Sample> holdout = from(all, split);
+                if (holdout.isEmpty()) {
+                    System.err.println("no station-days on or after " + split);
+                    System.exit(1);
+                }
+                String end = holdout.get(0).date;
+                for (Sample s : holdout) if (s.date.compareTo(end) > 0) end = s.date;
+                Backtest.Config config = new Backtest.Config(
+                        Integer.parseInt(parsed.get("window", "60")),
+                        Integer.parseInt(parsed.get("refit-every", "7")),
+                        Double.parseDouble(parsed.get("half-life", "30")));
+                Backtest.Result result = Backtest.run(all, split, end, config);
+                if (result.predictions.isEmpty()) {
+                    System.err.println("backtest produced no predictions; widen the window or check the data");
+                    System.exit(1);
+                }
+                System.out.println(backtestReport(staticModel, result, config));
                 break;
             }
             case "serve": {
@@ -121,7 +147,73 @@ public final class Main {
         return out.toString();
     }
 
+
+    /**
+     * Walk-forward report: the refit model, the static committed model, the
+     * persistence rule and climatology, all on exactly the same station-days so
+     * the comparison is like for like. Brier skill score is measured against the
+     * rule, so a negative number says the forecast is worse than a rule of thumb.
+     */
+    public static String backtestReport(Model staticModel, Backtest.Result result, Backtest.Config config) {
+        List<Sample> samples = result.samples();
+        int n = samples.size();
+        double[] walkForward = result.probabilities();
+        int[] labels = result.labels();
+        double[] stat = new double[n];
+        double[] rule = new double[n];
+        double positive = 0;
+        for (int i = 0; i < n; i++) {
+            Sample s = samples.get(i);
+            stat[i] = staticModel.logistic.probability(s.features);
+            rule[i] = s.features[0] > staticModel.threshold ? 1.0 : 0.0;
+            positive += s.label;
+        }
+        double prevalence = positive / n;
+        double[] climatology = new double[n];
+        java.util.Arrays.fill(climatology, prevalence);
+
+        StringBuilder out = new StringBuilder();
+        out.append("== walk-forward backtest\n");
+        out.append("config: ").append(config.describe()).append(", ").append(result.refits).append(" fits\n");
+        out.append(String.format("station-days: %d, exceedance prevalence: %.3f (%d positives)%n",
+                n, prevalence, (int) positive));
+        out.append(String.format("%-24s %7s %7s %7s %7s %7s %7s %8s%n",
+                "forecast", "AUC", "AP", "Brier", "logLoss", "prec", "recall", "BSS vs rule"));
+        out.append(row("walk-forward model", walkForward, labels, rule));
+        out.append(row("static model", stat, labels, rule));
+        out.append(row("rule: yesterday>x", rule, labels, rule));
+        out.append(row("climatology", climatology, labels, rule));
+
+        String earliest = null;
+        for (Backtest.Prediction p : result.predictions) {
+            if (p.fittedThrough.compareTo(p.sample.date) >= 0) {
+                throw new IllegalStateException("prediction for " + p.sample.date
+                        + " came from a fit that had already seen " + p.fittedThrough);
+            }
+            if (earliest == null || p.fittedThrough.compareTo(earliest) < 0) earliest = p.fittedThrough;
+        }
+        out.append("leakage check: all ").append(n)
+           .append(" predictions come from a fit whose last training day is earlier than the day it predicts; earliest training day used was ")
+           .append(earliest).append('\n');
+        return out.toString();
+    }
+
     private static String row(String name, double[] probs, int[] labels) {
+        return row(name, probs, labels, null);
+    }
+
+    private static String row(String name, double[] probs, int[] labels, double[] reference) {
+        if (reference != null) {
+            return String.format("%-24s %7.3f %7.3f %7.4f %7.4f %7.3f %7.3f %8.3f%n",
+                    name,
+                    Metrics.auc(probs, labels),
+                    Metrics.averagePrecision(probs, labels),
+                    Metrics.brier(probs, labels),
+                    Metrics.logLoss(probs, labels),
+                    Metrics.precision(probs, labels),
+                    Metrics.recall(probs, labels),
+                    Metrics.brierSkillScore(probs, labels, reference));
+        }
         return String.format("%-22s %7.3f %7.3f %7.4f %7.4f %7.3f %7.3f%n",
                 name,
                 Metrics.auc(probs, labels),
