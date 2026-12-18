@@ -44,6 +44,14 @@ public final class TestSuite {
         parseFeaturesRejectsBadInput();
         serverAnswersHealthAndScore();
         holdoutReportUsesTrainedWeights();
+        datesDoCalendarArithmetic();
+        uniformWeightsReproducePlainTraining();
+        recencyWeightsLeanOnTheRecentClass();
+        brierSkillScoreSignsAreRight();
+        backtestWindowRespectsItsBoundary();
+        backtestWeightsHalvePerHalfLife();
+        backtestNeverPredictsFromAFitThatSawTheDay();
+        backtestIsDeterministic();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -301,6 +309,138 @@ public final class TestSuite {
         check("report: names the three forecasts",
                 report.contains("logistic model") && report.contains("rule: yesterday>x") && report.contains("climatology"));
         check("report: prints the prevalence", report.contains("exceedance prevalence"));
+    }
+
+
+    // --- Dates ---------------------------------------------------------------
+
+    static void datesDoCalendarArithmetic() {
+        check("dates: month boundary", Dates.daysBetween("2026-09-01", "2026-10-01") == 30);
+        check("dates: across a leap-free february", Dates.daysBetween("2026-02-27", "2026-03-01") == 2);
+        check("dates: negative when reversed", Dates.daysBetween("2026-10-01", "2026-09-01") == -30);
+        check("dates: plus and minus cancel", Dates.plusDays(Dates.minusDays("2026-10-01", 60), 60).equals("2026-10-01"));
+        check("dates: minus crosses the month", Dates.minusDays("2026-10-01", 60).equals("2026-08-02"));
+    }
+
+    // --- Weighted training ---------------------------------------------------
+
+    static List<Sample> syntheticSamples() {
+        List<Sample> samples = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            double level = i;
+            double[] x = {level, level * 0.9, level * 0.8, level + 4, level * 0.5, 0.2, -0.9};
+            samples.add(new Sample(x, level > 20 ? 1 : 0, "s", "2026-09-01"));
+        }
+        return samples;
+    }
+
+    static void uniformWeightsReproducePlainTraining() {
+        List<Sample> samples = syntheticSamples();
+        Logistic plain = new Logistic(Features.COUNT).train(samples, 0.4, 500, 1e-3);
+        double[] ones = new double[samples.size()];
+        java.util.Arrays.fill(ones, 1.0);
+        Logistic weighted = new Logistic(Features.COUNT).trainWeighted(samples, ones, 0.4, 500, 1e-3);
+        double[] a = plain.weights();
+        double[] b = weighted.weights();
+        boolean same = a.length == b.length && plain.bias() == weighted.bias();
+        for (int i = 0; same && i < a.length; i++) same = a[i] == b[i];
+        check("weighted training with uniform weights equals plain training", same);
+    }
+
+    static void recencyWeightsLeanOnTheRecentClass() {
+        List<Sample> samples = syntheticSamples();
+        double[] favourHigh = new double[samples.size()];
+        for (int i = 0; i < samples.size(); i++) favourHigh[i] = samples.get(i).label == 1 ? 50.0 : 1.0;
+        Logistic plain = new Logistic(Features.COUNT).train(samples, 0.4, 800, 1e-3);
+        Logistic weighted = new Logistic(Features.COUNT).trainWeighted(samples, favourHigh, 0.4, 800, 1e-3);
+        double[] probe = {18, 16, 14, 20, 9, 0.2, -0.9};
+        check("weighting the positive class raises its score",
+                weighted.probability(probe) > plain.probability(probe));
+        check("negative weights are rejected", throwsIllegal(() -> {
+            double[] bad = new double[samples.size()];
+            bad[0] = -1;
+            new Logistic(Features.COUNT).trainWeighted(samples, bad, 0.4, 10, 1e-3);
+        }));
+        check("weight count must match sample count", throwsIllegal(() -> {
+            double[] shortWeights = new double[samples.size() - 1];
+            new Logistic(Features.COUNT).trainWeighted(samples, shortWeights, 0.4, 10, 1e-3);
+        }));
+    }
+
+    static void brierSkillScoreSignsAreRight() {
+        int[] labels = {1, 0, 1, 0};
+        double[] good = {0.9, 0.1, 0.8, 0.2};
+        double[] bad = {0.1, 0.9, 0.2, 0.8};
+        check("bss: a forecast against itself is zero",
+                Math.abs(Metrics.brierSkillScore(good, labels, good)) < 1e-12);
+        check("bss: beating the reference is positive", Metrics.brierSkillScore(good, labels, bad) > 0);
+        check("bss: losing to the reference is negative", Metrics.brierSkillScore(bad, labels, good) < 0);
+        check("bss: mismatched lengths are rejected",
+                throwsIllegal(() -> Metrics.brierSkillScore(good, labels, new double[] {0.5})));
+    }
+
+    // --- Backtest ------------------------------------------------------------
+
+    static List<Sample> datedSamples(int days, String start) {
+        List<Sample> samples = new ArrayList<>();
+        for (int i = 0; i < days; i++) {
+            double level = 15 + (i % 7) * 5;
+            double[] x = {level, level, level, level + 3, level * 0.6, 0.1, -0.9};
+            samples.add(new Sample(x, level > 35 ? 1 : 0, "s", Dates.plusDays(start, i)));
+        }
+        return samples;
+    }
+
+    static void backtestWindowRespectsItsBoundary() {
+        List<Sample> samples = datedSamples(40, "2026-09-01");
+        List<Sample> window = Backtest.windowBefore(samples, "2026-09-21", 10);
+        check("backtest: window holds only days before the boundary",
+                window.stream().allMatch(s -> s.date.compareTo("2026-09-21") < 0));
+        check("backtest: window length honours the trailing limit", window.size() == 10);
+        check("backtest: expanding window keeps everything before the boundary",
+                Backtest.windowBefore(samples, "2026-09-21", 0).size() == 20);
+    }
+
+    static void backtestWeightsHalvePerHalfLife() {
+        List<Sample> train = datedSamples(10, "2026-09-01");
+        double[] weights = Backtest.weightsFor(train, "2026-09-11", 4);
+        // The boundary sits one day after the newest sample, so nothing has weight 1;
+        // what has to hold is that four days older is half the weight.
+        check("backtest: newest day is one day old, so it weighs 0.5^(1/4)",
+                Math.abs(weights[9] - Math.pow(0.5, 0.25)) < 1e-9);
+        check("backtest: four days older is half the weight", Math.abs(weights[5] - weights[9] / 2) < 1e-9);
+        check("backtest: eight days older is a quarter", Math.abs(weights[1] - weights[9] / 4) < 1e-9);
+        double[] uniform = Backtest.weightsFor(train, "2026-09-11", 0);
+        boolean allOne = true;
+        for (double w : uniform) allOne &= w == 1.0;
+        check("backtest: a zero half-life means uniform weights", allOne);
+    }
+
+    static void backtestNeverPredictsFromAFitThatSawTheDay() {
+        List<Sample> samples = datedSamples(90, "2026-08-01");
+        Backtest.Config config = new Backtest.Config(30, 7, 14, 400, 0.5, 1e-3);
+        Backtest.Result result = Backtest.run(samples, "2026-09-15", "2026-10-29", config);
+        check("backtest: produced predictions", !result.predictions.isEmpty());
+        check("backtest: ran at least one fit", result.refits > 0);
+        boolean clean = true;
+        for (Backtest.Prediction p : result.predictions) {
+            clean &= p.fittedThrough.compareTo(p.sample.date) < 0;
+        }
+        check("backtest: every prediction comes from an earlier fit", clean);
+    }
+
+    static void backtestIsDeterministic() {
+        List<Sample> samples = datedSamples(90, "2026-08-01");
+        Backtest.Config config = new Backtest.Config(30, 7, 14, 400, 0.5, 1e-3);
+        Backtest.Result a = Backtest.run(samples, "2026-09-15", "2026-10-29", config);
+        Backtest.Result b = Backtest.run(samples, "2026-09-15", "2026-10-29", config);
+        double[] pa = a.probabilities();
+        double[] pb = b.probabilities();
+        boolean same = pa.length == pb.length;
+        for (int i = 0; same && i < pa.length; i++) same = pa[i] == pb[i];
+        check("backtest: two runs agree exactly", same && a.refits == b.refits);
+        check("backtest: an impossible cadence is rejected",
+                throwsIllegal(() -> new Backtest.Config(30, 0, 14)));
     }
 
     // --- tiny harness ---------------------------------------------------------
