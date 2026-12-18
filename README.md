@@ -9,8 +9,10 @@ committed model is reproducible byte for byte from the committed data.
 
 ## The result, up front
 
-On held-out data, a one-line persistence rule beats the trained model. That is
-the finding, and it is in the table below rather than buried.
+On held-out data, a one-line persistence rule beats the single static fit. That
+is the finding, and it is in the table below rather than buried. A walk-forward
+refit largely fixes it, and the section further down reports exactly how far it
+gets and where it still falls short.
 
 The model was trained on August and September and evaluated on October and
 November. Across that boundary the exceedance base rate nearly doubled (0.268 to
@@ -62,6 +64,65 @@ Calibration on the holdout, five equal-width bins:
 The last row is the failure in one line: 185 of 237 days get a probability near
 0.98 and 64% of them exceed. The ranking is still usable (AUC 0.915). The
 probabilities are not.
+
+## The fix: refit as you go
+
+The static model above is one fit, held still for two months. A forecaster does
+not have to work that way, so the repo now runs the evaluation that matches how
+the model would be used: `backtest` refits on a window of past days, predicts
+forward to the next refit, and never lets a fit see the day it predicts.
+
+```
+java -cp out exceedance.Main backtest --data data/daily.csv --model models/model.txt --split 2026-10-01
+```
+
+The default is fixed before any sweeping: trailing 60 days, refit every 7 days,
+recency weights with a 30-day half-life. Same 237 held-out station-days as the
+static table:
+
+| forecast | AUC | avg precision | Brier | log loss | precision | recall | Brier skill vs rule |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| walk-forward refit | **0.964** | **0.949** | 0.0554 | **0.2365** | 0.919 | **0.958** | -0.010 |
+| static model | 0.915 | 0.907 | 0.3085 | 1.6260 | 0.578 | 1.000 | -4.625 |
+| rule: yesterday > 35 | 0.945 | 0.919 | **0.0549** | 1.5156 | **0.949** | 0.941 | 0.000 |
+| climatology | 0.500 | 0.420 | 0.2500 | 0.6931 | n/a | 0.000 | -3.558 |
+
+Refitting recovers everything the static model lost. Log loss falls from 1.626
+to 0.237 and Brier from 0.3085 to 0.0554, so the probabilities mean something
+again instead of sitting at 0.98 for two thirds of the month. On ranking it now
+edges the rule of thumb: AUC 0.964 against 0.945, average precision 0.949
+against 0.919, recall 0.958 against 0.941.
+
+It still does not beat the rule on Brier. The skill score against the rule is
+-0.010, which is a hair behind, and precision is 0.919 against 0.949. So the
+honest summary is narrow: refitting turns an unusable probability into a usable
+one and wins the ordering, but on this holdout the one-line rule remains as good
+a probability forecast as the model. That is the finding, and the README keeps
+it rather than reporting only the three metrics the model wins.
+
+### Sensitivity
+
+Same holdout, one setting changed at a time (`docs/backtest.md` has the full
+table and the command):
+
+| window | refit | half-life | AUC | Brier | Brier skill vs rule |
+| --- | --- | --- | --- | --- | --- |
+| 60 | 7 | 30 (default) | 0.964 | 0.0554 | -0.010 |
+| 45 | 7 | 14 | 0.962 | 0.0575 | -0.048 |
+| 90 | 7 | 45 | 0.966 | 0.0550 | -0.002 |
+| 120 | 7 | uniform | 0.966 | 0.0554 | -0.010 |
+| expanding | 7 | uniform | 0.966 | 0.0554 | -0.010 |
+| 60 | **3** | 30 | 0.971 | 0.0473 | **+0.137** |
+
+The window and the weighting barely matter: 120 trailing days and an expanding
+window give the same numbers because the archive only holds 157 station-days
+before the split, so both include all of it. The refit cadence is the setting
+that matters. Refitting every 3 days beats the rule on Brier by 0.137.
+
+That last row was found by looking at the holdout, so it is a hypothesis for a
+forward test, not the model's measured performance. The default stays at 7 days
+and the headline table stays at the default, which is why the +0.137 is in a
+sensitivity table and not in the row above.
 
 ## What it predicts
 
@@ -165,11 +226,15 @@ seasonal terms dominate outside the training window.
 
 ## Tests
 
-56 checks, no framework, one command. They cover CSV parsing and its rejection
+81 checks, no framework, one command. They cover CSV parsing and its rejection
 of malformed rows, the feature windows and warmup, day-of-year arithmetic,
 determinism of training, AUC/AP/Brier/precision/recall/calibration on hand-computed
 cases, the model file round trip, request parsing including every rejection path,
-and a real HTTP round trip against a server on an ephemeral port.
+and a real HTTP round trip against a server on an ephemeral port, plus the
+backtest invariants: that a window holds only days before its boundary, that the
+recency weights halve every half-life, that uniform weights reproduce plain
+training exactly, and that no prediction comes from a fit that saw the day it
+predicts.
 
 ## Limits
 
@@ -186,9 +251,12 @@ and a real HTTP round trip against a server on an ephemeral port.
 
 ## What I would do next
 
-The honest fix for the failure above is not a bigger model. It is to stop
-assuming a stationary base rate: refit on a trailing window and evaluate
-walk-forward, or weight recent days more heavily, so the model tracks the season
-instead of memorising it. The seasonal terms should then earn their weights or
-be dropped. Neither is done here, and the README says so because the current
-numbers are the ones that were measured.
+The walk-forward refit above is done, and it did what it was supposed to do for
+calibration. What is left is narrower:
+
+- Forward-test the 3-day refit cadence on data the sweep never touched, since
+  that setting was chosen by looking at the holdout.
+- Check whether the day-of-year terms still earn their weights once the model
+  refits; if they do not, drop them and re-measure.
+- A station-relative threshold, so a station that never approaches 35 µg/m³
+  stops contributing only negatives to every fit.
