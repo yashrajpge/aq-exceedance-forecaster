@@ -75,6 +75,23 @@ public final class Metrics {
         return total / probs.length;
     }
 
+    /**
+     * Brier skill score against a reference forecast: 1 - BS / BS_ref.
+     *
+     * Positive means the forecast beats the reference, zero means it is no
+     * better, negative means it is worse. It is the number that makes "does the
+     * model add anything over the rule of thumb" a single signed value instead
+     * of two rows a reader has to compare by eye.
+     */
+    public static double brierSkillScore(double[] probs, int[] labels, double[] referenceProbs) {
+        if (probs.length != referenceProbs.length) {
+            throw new IllegalArgumentException("forecast and reference lengths differ");
+        }
+        double reference = brier(referenceProbs, labels);
+        if (reference <= 0) return Double.NaN;
+        return 1.0 - brier(probs, labels) / reference;
+    }
+
     public static double logLoss(double[] probs, int[] labels) {
         double total = 0;
         for (int i = 0; i < probs.length; i++) {
