@@ -52,6 +52,7 @@ public final class TestSuite {
         backtestWeightsHalvePerHalfLife();
         backtestNeverPredictsFromAFitThatSawTheDay();
         backtestIsDeterministic();
+        backtestRespectsAnExplicitForwardWindow();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -441,6 +442,20 @@ public final class TestSuite {
         check("backtest: two runs agree exactly", same && a.refits == b.refits);
         check("backtest: an impossible cadence is rejected",
                 throwsIllegal(() -> new Backtest.Config(30, 0, 14)));
+    }
+
+    static void backtestRespectsAnExplicitForwardWindow() {
+        List<Sample> samples = datedSamples(90, "2026-08-01");
+        Backtest.Config config = new Backtest.Config(30, 7, 0, 300, 0.5, 1e-3);
+        Backtest.Result result = Backtest.run(samples, "2026-10-01", "2026-10-20", config);
+        check("backtest: a forward window still produces predictions", !result.predictions.isEmpty());
+        boolean inside = true;
+        for (Backtest.Prediction p : result.predictions) {
+            inside &= p.sample.date.compareTo("2026-10-01") >= 0 && p.sample.date.compareTo("2026-10-20") <= 0;
+        }
+        check("backtest: every prediction falls inside the window it was given", inside);
+        check("backtest: the window is what limits the rows, not the data",
+                result.predictions.size() == 20);
     }
 
     // --- tiny harness ---------------------------------------------------------
