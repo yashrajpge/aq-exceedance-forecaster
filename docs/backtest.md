@@ -89,3 +89,33 @@ The 3-day row is the best number in the file and it must not be read as the
 model's performance: it was found by looking at this holdout. It is a hypothesis
 for a forward test on days this project has not seen. The default stays at 7 days
 and the README's headline row stays at the default.
+
+## Cutting the window: `--start` and `--end`
+
+Issue #1 asks for a forward test on days the sweep never saw. `backtest` takes
+the window explicitly, so pointing it past the last day this project has looked
+at changes which rows are scored and nothing else:
+
+```
+java -cp out exceedance.Main backtest --data data/daily.csv --model models/model.txt \
+  --split 2026-10-01 --start 2026-11-01 --end 2026-11-30
+```
+
+November alone, still inside the data the project has already seen, is 107
+station-days with a prevalence of 0.682:
+
+```
+config: trailing 60 days, refit every 7 days, half-life 30 days, 5 fits
+station-days: 107, exceedance prevalence: 0.682 (73 positives)
+forecast                     AUC      AP   Brier logLoss    prec  recall BSS vs rule
+walk-forward model         0.961   0.971  0.0572  0.2337   0.945   0.945   -0.020
+static model               0.915   0.952  0.3054  2.2573   0.682   1.000   -4.446
+```
+
+That is a narrower slice of the same holdout, not a forward test: it is here to
+show the flag works and to give the numbers a forward run can be compared
+against. The refit still beats the static fit on every column except recall, and
+is still a hair behind the rule on Brier.
+
+An invalid window (`--start` after `--end`) exits with status 2 rather than
+printing a table over an empty set.
