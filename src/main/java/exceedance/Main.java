@@ -13,7 +13,13 @@ import java.util.Map;
  *   train    --data data/daily.csv --model models/model.txt [--threshold 35] [--split 2026-10-01]
  *   eval     --data data/daily.csv --model models/model.txt [--threshold 35] [--split 2026-10-01]
  *   backtest --data data/daily.csv --model models/model.txt [--split 2026-10-01]
+ *            [--start YYYY-MM-DD] [--end YYYY-MM-DD]
  *            [--window 60] [--refit-every 7] [--half-life 30]
+ *
+ * --start and --end cut the window the backtest predicts over, which is how a
+ * forward test runs on days the sensitivity sweep never saw: point it past the
+ * last day the project has looked at and nothing changes except which rows are
+ * scored.
  *   serve    --model models/model.txt [--port 8080]
  *
  * train fits on every day before the split date and reports the held-out
@@ -75,13 +81,21 @@ public final class Main {
                     System.err.println("no station-days on or after " + split);
                     System.exit(1);
                 }
-                String end = holdout.get(0).date;
-                for (Sample s : holdout) if (s.date.compareTo(end) > 0) end = s.date;
+                String start = parsed.get("start", split);
+                String end = parsed.get("end", "");
+                if (end.isEmpty()) {
+                    end = holdout.get(0).date;
+                    for (Sample s : holdout) if (s.date.compareTo(end) > 0) end = s.date;
+                }
+                if (start.compareTo(end) > 0) {
+                    System.err.println("--start " + start + " is after --end " + end);
+                    System.exit(2);
+                }
                 Backtest.Config config = new Backtest.Config(
                         Integer.parseInt(parsed.get("window", "60")),
                         Integer.parseInt(parsed.get("refit-every", "7")),
                         Double.parseDouble(parsed.get("half-life", "30")));
-                Backtest.Result result = Backtest.run(all, split, end, config);
+                Backtest.Result result = Backtest.run(all, start, end, config);
                 if (result.predictions.isEmpty()) {
                     System.err.println("backtest produced no predictions; widen the window or check the data");
                     System.exit(1);
