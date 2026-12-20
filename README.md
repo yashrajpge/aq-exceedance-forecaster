@@ -226,7 +226,7 @@ seasonal terms dominate outside the training window.
 
 ## Tests
 
-81 checks, no framework, one command. They cover CSV parsing and its rejection
+97 checks, no framework, one command. They cover CSV parsing and its rejection
 of malformed rows, the feature windows and warmup, day-of-year arithmetic,
 determinism of training, AUC/AP/Brier/precision/recall/calibration on hand-computed
 cases, the model file round trip, request parsing including every rejection path,
@@ -249,6 +249,18 @@ predicts.
   only negatives and a station that always exceeds contributes only positives.
   Both appear in this data.
 
+## The other label policy
+
+`exceedance.Main labels` also reports a station-relative label: each station-day
+judged against its own 90th percentile from days before the split, so a station
+that never approaches 35 µg/m³ still contributes a balanced mix. On the same
+holdout it is much worse than the absolute label: AUC 0.666 against 0.915, log
+loss 0.816 against 1.626, and barely better than climatology on Brier. The
+thresholds come from August and September while the holdout's relative
+prevalence is 0.527 against a training prevalence of 0.134, so the same seasonal
+shift bites harder. `docs/labels.md` has the numbers and the reasoning; the
+absolute label stays the default.
+
 ## What I would do next
 
 The walk-forward refit above is done, and it did what it was supposed to do for
@@ -258,5 +270,6 @@ calibration. What is left is narrower:
   that setting was chosen by looking at the holdout.
 - Check whether the day-of-year terms still earn their weights once the model
   refits; if they do not, drop them and re-measure.
-- A station-relative threshold, so a station that never approaches 35 µg/m³
-  stops contributing only negatives to every fit.
+- Per-fit station thresholds in the backtest, so the relative label is judged by
+  the same walk-forward protocol as the absolute one. Today it is only measured
+  on the static split, where it loses badly.
