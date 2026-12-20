@@ -1,0 +1,65 @@
+# Label policies
+
+The label has always been absolute: a station-day exceeds when its mean is above
+35 µg/m³, the US EPA 24-hour standard. Issue #2 asked for a second policy,
+station-relative, because an absolute level makes the task partly a station
+identification problem.
+
+## What was built
+
+`exceedance.Main labels` reports both policies side by side on the same data,
+features and protocol. The station-relative threshold is each station's own
+90th percentile of daily means, computed only from days before the split, so
+nothing in the threshold comes from the holdout.
+
+```
+java -cp out exceedance.Main labels --data data/daily.csv --split 2026-10-01
+```
+
+```
+station 90.0th percentile from days before 2026-10-01:
+  10537=21.4, 225671=21.7, 2960641=17.6, 3409377=33.5, 5607=12.3, 5631=57.5
+
+== absolute: mean > 35.0
+train 157 rows, prevalence 0.268; holdout 237 rows, prevalence 0.498
+forecast                   AUC      AP   Brier logLoss
+logistic model           0.915   0.907  0.3085  1.6260
+climatology              0.500   0.328  0.2500  0.6931
+
+== station p90
+train 157 rows, prevalence 0.134; holdout 237 rows, prevalence 0.527
+forecast                   AUC      AP   Brier logLoss
+logistic model           0.666   0.750  0.2865  0.8159
+climatology              0.500   0.434  0.2492  0.6916
+```
+
+## What it shows
+
+The station-relative label makes the static model much worse: AUC 0.666 against
+0.915, average precision 0.750 against 0.907, log loss 0.816 against 1.626. It
+is close to climatology on Brier (0.2865 against 0.2492), which is another way of
+saying the model has almost nothing to add.
+
+Two things explain it, and neither is a bug in the relabelling:
+
+- The thresholds come from August and September. The holdout's prevalence under
+  the relative policy is 0.527 against a training prevalence of 0.134, so October
+  and November days are far above their stations' pre-October 90th percentiles.
+  That is the same monsoon shift that broke the absolute static fit, but sharper,
+  because a percentile threshold is defined by a season.
+- The label now varies by station in a way the features do not encode. The seven
+  features describe the station's own recent levels, which is enough to say "this
+  day is high for this station" only if the model can compare against something
+  station-specific. It has no station identity and no station-level baseline.
+
+The honest conclusion: the relative label needs the walk-forward refit to have
+any chance, and probably needs a station baseline feature. The absolute policy
+stays the default, and the committed model is still the absolute one.
+
+## What is not done
+
+- The backtest still uses absolute labels. Per-fit station thresholds would need
+  the day series inside `Backtest.run`; that is the next step, tracked in the
+  repo's issues.
+- A station-relative model cannot be served as it stands: the model file has one
+  `threshold` line, not a table of per-station levels.
