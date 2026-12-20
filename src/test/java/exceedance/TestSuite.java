@@ -53,6 +53,9 @@ public final class TestSuite {
         backtestNeverPredictsFromAFitThatSawTheDay();
         backtestIsDeterministic();
         backtestRespectsAnExplicitForwardWindow();
+        stationPercentilesUseOnlyEarlierDays();
+        relabellingUsesTheSamplesOwnDay();
+        labelPoliciesChangeThePrevalence();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -458,6 +461,65 @@ public final class TestSuite {
                 result.predictions.size() == 20);
     }
 
+
+    // --- Label policies -------------------------------------------------------
+
+    static void stationPercentilesUseOnlyEarlierDays() {
+        java.util.Map<String, List<Day>> series = new java.util.LinkedHashMap<>();
+        List<Day> days = new ArrayList<>();
+        for (int i = 1; i <= 10; i++) {
+            days.add(new Day("s1", String.format("2026-09-%02d", i), i * 10));
+        }
+        series.put("s1", days);
+        java.util.Map<String, Double> thresholds = Labels.stationThresholds(series, "2026-09-06", 50);
+        // Days before the boundary are 10,20,30,40,50; the median of five is 30.
+        check("labels: percentile uses only days before the boundary",
+                Math.abs(thresholds.get("s1") - 30) < 1e-9);
+        java.util.Map<String, Double> ninetieth = Labels.stationThresholds(series, "2026-09-11", 90);
+        check("labels: the 90th percentile of ten days is the ninth", Math.abs(ninetieth.get("s1") - 90) < 1e-9);
+        check("labels: a station with no earlier days is absent",
+                Labels.stationThresholds(series, "2026-09-01", 50).isEmpty());
+        check("labels: a percentile outside the range is rejected", throwsIllegal(
+                () -> Labels.stationThresholds(series, "2026-09-06", 0)));
+        check("labels: a percentile above 100 is rejected", throwsIllegal(
+                () -> Labels.stationThresholds(series, "2026-09-06", 101)));
+    }
+
+    static void relabellingUsesTheSamplesOwnDay() {
+        double[] x = {1, 2, 3, 4, 5, 0.1, -0.9};
+        List<Sample> samples = new ArrayList<>();
+        samples.add(new Sample(x, 0, "s1", "2026-10-01", 40));
+        samples.add(new Sample(x, 1, "s1", "2026-10-02", 10));
+        java.util.Map<String, Double> thresholds = new java.util.HashMap<>();
+        thresholds.put("s1", 25.0);
+        List<Sample> relative = Labels.relative(samples, thresholds);
+        check("labels: a day above its station threshold becomes positive", relative.get(0).label == 1);
+        check("labels: a day below it becomes negative", relative.get(1).label == 0);
+        check("labels: the target mean is carried through", relative.get(0).target == 40);
+        List<Sample> absolute = Labels.absolute(samples, 25.0);
+        check("labels: the absolute policy agrees here", absolute.get(0).label == 1 && absolute.get(1).label == 0);
+        check("labels: a sample without a target is refused",
+                throwsState(() -> Labels.absolute(List.of(new Sample(x, 0, "s1", "2026-10-01")), 25.0)));
+        check("labels: a station without a threshold is refused",
+                throwsState(() -> Labels.relative(samples, new java.util.HashMap<>())));
+    }
+
+    static void labelPoliciesChangeThePrevalence() {
+        List<Sample> samples = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            double[] x = {i, i, i, i, i, 0, 1};
+            samples.add(new Sample(x, i > 15 ? 1 : 0, "s1", "2026-09-01", i));
+        }
+        int absolutePositive = 0;
+        for (Sample s : Labels.absolute(samples, 15).subList(0, 20)) absolutePositive += s.label;
+        java.util.Map<String, Double> thresholds = new java.util.HashMap<>();
+        thresholds.put("s1", 5.0);
+        int relativePositive = 0;
+        for (Sample s : Labels.relative(samples, thresholds)) relativePositive += s.label;
+        check("labels: the absolute policy counts the days above the level", absolutePositive == 4);
+        check("labels: the relative policy counts the days above the station level", relativePositive == 14);
+    }
+
     // --- tiny harness ---------------------------------------------------------
 
     private static void check(String name, boolean condition) {
@@ -473,6 +535,15 @@ public final class TestSuite {
             body.run();
             return false;
         } catch (IOException e) {
+            return true;
+        }
+    }
+
+    private static boolean throwsState(Runnable body) {
+        try {
+            body.run();
+            return false;
+        } catch (IllegalStateException e) {
             return true;
         }
     }
