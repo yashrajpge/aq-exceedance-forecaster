@@ -20,6 +20,7 @@ import java.util.Map;
  * forward test runs on days the sensitivity sweep never saw: point it past the
  * last day the project has looked at and nothing changes except which rows are
  * scored.
+ *   labels   --data data/daily.csv [--split 2026-10-01] [--threshold 35] [--percentile 90]
  *   serve    --model models/model.txt [--port 8080]
  *
  * train fits on every day before the split date and reports the held-out
@@ -28,7 +29,7 @@ import java.util.Map;
 public final class Main {
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
-            System.out.println("usage: train|eval|backtest|serve [options]");
+            System.out.println("usage: train|eval|backtest|labels|serve [options]");
             System.exit(2);
         }
         String command = args[0];
@@ -103,6 +104,25 @@ public final class Main {
                 System.out.println(backtestReport(staticModel, result, config));
                 break;
             }
+            case "labels": {
+                Map<String, List<Day>> series = Csv.readDaily(data);
+                List<Sample> all = new ArrayList<>();
+                for (List<Day> s : series.values()) all.addAll(Features.build(s, threshold));
+                double percentile = Double.parseDouble(parsed.get("percentile", "90"));
+                Map<String, Double> stationThresholds = Labels.stationThresholds(series, split, percentile);
+                if (stationThresholds.isEmpty()) {
+                    System.err.println("no station has days before " + split);
+                    System.exit(1);
+                }
+                System.out.println("station " + percentile + "th percentile from days before " + split + ":");
+                System.out.println("  " + Labels.describe(stationThresholds));
+                System.out.println();
+                System.out.println(labelComparison("absolute: mean > " + threshold,
+                        Labels.absolute(all, threshold), split));
+                System.out.println(labelComparison("station p" + (int) percentile,
+                        Labels.relative(all, stationThresholds), split));
+                break;
+            }
             case "serve": {
                 Model model = Model.load(modelPath);
                 int port = Integer.parseInt(parsed.get("port", "8080"));
@@ -161,6 +181,51 @@ public final class Main {
         return out.toString();
     }
 
+
+
+    /**
+     * Trains one model per label policy and reports the holdout, so the two
+     * policies are compared on the same station-days with the same features and
+     * the same protocol. The label is the only thing that changes.
+     */
+    public static String labelComparison(String name, List<Sample> samples, String split) {
+        List<Sample> train = before(samples, split);
+        List<Sample> test = from(samples, split);
+        int trainPositive = 0;
+        for (Sample s : train) trainPositive += s.label;
+        int testPositive = 0;
+        for (Sample s : test) testPositive += s.label;
+        StringBuilder out = new StringBuilder();
+        out.append("== ").append(name).append('\n');
+        out.append(String.format("train %d rows, prevalence %.3f; holdout %d rows, prevalence %.3f%n",
+                train.size(), train.isEmpty() ? 0 : (double) trainPositive / train.size(),
+                test.size(), test.isEmpty() ? 0 : (double) testPositive / test.size()));
+        if (train.isEmpty() || test.isEmpty()) return out.append("not enough data to compare\n").toString();
+        Logistic logistic = new Logistic(Features.COUNT).train(train, 0.5, 4000, 1e-3);
+        Model model = new Model(Double.NaN, logistic, "label comparison: " + name);
+        double[] probs = new double[test.size()];
+        int[] labels = new int[test.size()];
+        double[] rule = new double[test.size()];
+        double[] climatology = new double[test.size()];
+        double positive = 0;
+        for (int i = 0; i < test.size(); i++) {
+            Sample s = test.get(i);
+            probs[i] = logistic.probability(s.features);
+            labels[i] = s.label;
+            rule[i] = s.features[0] > s.target ? 1.0 : 0.0; // kept only to fill the array; not reported
+            positive += s.label;
+        }
+        double prevalence = positive / test.size();
+        java.util.Arrays.fill(climatology, prevalence);
+        out.append(String.format("%-22s %7s %7s %7s %7s%n", "forecast", "AUC", "AP", "Brier", "logLoss"));
+        out.append(String.format("%-22s %7.3f %7.3f %7.4f %7.4f%n", "logistic model",
+                Metrics.auc(probs, labels), Metrics.averagePrecision(probs, labels),
+                Metrics.brier(probs, labels), Metrics.logLoss(probs, labels)));
+        out.append(String.format("%-22s %7.3f %7.3f %7.4f %7.4f%n", "climatology",
+                Metrics.auc(climatology, labels), Metrics.averagePrecision(climatology, labels),
+                Metrics.brier(climatology, labels), Metrics.logLoss(climatology, labels)));
+        return out.toString();
+    }
 
     /**
      * Walk-forward report: the refit model, the static committed model, the
