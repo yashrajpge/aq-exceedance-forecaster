@@ -34,7 +34,7 @@ public final class Features {
             x[5] = Math.sin(2 * Math.PI * dayOfYear / 365.0);
             x[6] = Math.cos(2 * Math.PI * dayOfYear / 365.0);
             int label = target.mean > threshold ? 1 : 0;
-            samples.add(new Sample(x, label, target.station, target.date));
+            samples.add(new Sample(x, label, target.station, target.date, target.mean));
         }
         return samples;
     }
