@@ -56,6 +56,7 @@ public final class TestSuite {
         stationPercentilesUseOnlyEarlierDays();
         relabellingUsesTheSamplesOwnDay();
         labelPoliciesChangeThePrevalence();
+        seasonalFeaturesCanBeDropped();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -518,6 +519,23 @@ public final class TestSuite {
         for (Sample s : Labels.relative(samples, thresholds)) relativePositive += s.label;
         check("labels: the absolute policy counts the days above the level", absolutePositive == 4);
         check("labels: the relative policy counts the days above the station level", relativePositive == 14);
+    }
+
+
+    static void seasonalFeaturesCanBeDropped() {
+        List<Day> series = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            series.add(new Day("s", Dates.plusDays("2026-09-01", i), 20 + (i % 7) * 5));
+        }
+        List<Sample> full = Features.build(series, 35, true);
+        List<Sample> lean = Features.build(series, 35, false);
+        check("features: the default keeps the seasonal terms", full.get(0).features.length == Features.COUNT);
+        check("features: dropping them leaves five", lean.get(0).features.length == Features.COUNT_NO_SEASONAL);
+        check("features: the count helper agrees", Features.count(false) == lean.get(0).features.length);
+        check("features: the first five values are identical either way",
+                full.get(0).features[0] == lean.get(0).features[0]
+                        && full.get(0).features[4] == lean.get(0).features[4]);
+        check("features: labels do not depend on the seasonal switch", full.get(0).label == lean.get(0).label);
     }
 
     // --- tiny harness ---------------------------------------------------------
