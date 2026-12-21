@@ -118,7 +118,9 @@ public final class Backtest {
             List<Sample> train = windowBefore(sorted, boundary, config.windowDays);
             if (train.size() >= 30 && positives(train) > 0 && positives(train) < train.size()) {
                 double[] weights = weightsFor(train, boundary, config.halfLifeDays);
-                Logistic logistic = new Logistic(Features.COUNT)
+                // The feature count comes from the samples, so a run without the
+                // seasonal terms fits a five-feature model rather than failing.
+                Logistic logistic = new Logistic(train.get(0).features.length)
                         .trainWeighted(train, weights, config.learningRate, config.epochs, config.l2);
                 refits++;
                 String fittedThrough = train.get(train.size() - 1).date;
