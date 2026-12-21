@@ -119,3 +119,8 @@ is still a hair behind the rule on Brier.
 
 An invalid window (`--start` after `--end`) exits with status 2 rather than
 printing a table over an empty set.
+
+`--drop-seasonal` fits the same model without the two day-of-year features. The
+committed model has seven features, so the static row is omitted in that mode
+rather than scored against a different model; the fit takes its feature count
+from the samples, which is what makes a five-feature run possible at all.
