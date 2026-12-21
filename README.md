@@ -226,7 +226,7 @@ seasonal terms dominate outside the training window.
 
 ## Tests
 
-97 checks, no framework, one command. They cover CSV parsing and its rejection
+102 checks, no framework, one command. They cover CSV parsing and its rejection
 of malformed rows, the feature windows and warmup, day-of-year arithmetic,
 determinism of training, AUC/AP/Brier/precision/recall/calibration on hand-computed
 cases, the model file round trip, request parsing including every rejection path,
@@ -261,15 +261,38 @@ prevalence is 0.527 against a training prevalence of 0.134, so the same seasonal
 shift bites harder. `docs/labels.md` has the numbers and the reasoning; the
 absolute label stays the default.
 
+## Forward test on days nobody looked at
+
+December data existed, so the archive was extended to 2026-12-18 and the model
+was tested on 77 station-days it had never seen (555 station-days committed, up
+from 478). On that window the walk-forward refit beats the persistence rule on
+Brier for the first time: skill +0.303 at the default 7-day cadence and +0.344
+when refitting every 3 days, against -2.625 for the static fit.
+
+| forecast | AUC | Brier | log loss | precision | recall | Brier skill vs rule |
+| --- | --- | --- | --- | --- | --- | --- |
+| walk-forward, 7-day refit | **0.976** | 0.0724 | 0.2280 | 0.855 | **0.979** | +0.303 |
+| walk-forward, 3-day refit | 0.974 | **0.0682** | **0.2111** | **0.865** | 0.938 | **+0.344** |
+| static model | 0.909 | 0.3766 | 6.2261 | 0.623 | 1.000 | -2.625 |
+| rule: yesterday > 35 | 0.889 | 0.1039 | 2.8708 | 0.917 | 0.917 | 0.000 |
+
+The 3-day cadence, which the holdout sweep suggested, holds up in the same
+direction but not decisively: 77 station-days and one 18-day window cannot
+separate 0.0682 from 0.0724, so the default stays at 7 days. Dropping the
+day-of-year terms costs about 0.013 AUC and 0.014 Brier skill, so they earn a
+little rather than a lot once the model refits. `docs/forward-test.md` has the
+protocol, both tables and the caveats.
+
 ## What I would do next
 
 The walk-forward refit above is done, and it did what it was supposed to do for
 calibration. What is left is narrower:
 
-- Forward-test the 3-day refit cadence on data the sweep never touched, since
-  that setting was chosen by looking at the holdout.
-- Check whether the day-of-year terms still earn their weights once the model
-  refits; if they do not, drop them and re-measure.
+- Repeat the forward test every month. One 18-day December window supports the
+  3-day cadence but cannot establish it, and a rolling window would settle it.
+- The day-of-year terms were measured: they are worth about 0.013 AUC once the
+  model refits, so they stay, but they are no longer the dominant term they were
+  in the static fit.
 - Per-fit station thresholds in the backtest, so the relative label is judged by
   the same walk-forward protocol as the absolute one. Today it is only measured
   on the static split, where it loses badly.
