@@ -13,7 +13,7 @@ import java.util.Map;
  *   train    --data data/daily.csv --model models/model.txt [--threshold 35] [--split 2026-10-01]
  *   eval     --data data/daily.csv --model models/model.txt [--threshold 35] [--split 2026-10-01]
  *   backtest --data data/daily.csv --model models/model.txt [--split 2026-10-01]
- *            [--start YYYY-MM-DD] [--end YYYY-MM-DD]
+ *            [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--drop-seasonal]
  *            [--window 60] [--refit-every 7] [--half-life 30]
  *
  * --start and --end cut the window the backtest predicts over, which is how a
@@ -92,6 +92,12 @@ public final class Main {
                     System.err.println("--start " + start + " is after --end " + end);
                     System.exit(2);
                 }
+                boolean seasonal = !"true".equals(parsed.get("drop-seasonal", "false"));
+                if (!seasonal) {
+                    List<Sample> rebuilt = new ArrayList<>();
+                    for (List<Day> s : series.values()) rebuilt.addAll(Features.build(s, staticModel.threshold, false));
+                    all = rebuilt;
+                }
                 Backtest.Config config = new Backtest.Config(
                         Integer.parseInt(parsed.get("window", "60")),
                         Integer.parseInt(parsed.get("refit-every", "7")),
@@ -101,7 +107,7 @@ public final class Main {
                     System.err.println("backtest produced no predictions; widen the window or check the data");
                     System.exit(1);
                 }
-                System.out.println(backtestReport(staticModel, result, config));
+                System.out.println(backtestReport(staticModel, result, config, seasonal));
                 break;
             }
             case "labels": {
@@ -234,6 +240,16 @@ public final class Main {
      * rule, so a negative number says the forecast is worse than a rule of thumb.
      */
     public static String backtestReport(Model staticModel, Backtest.Result result, Backtest.Config config) {
+        return backtestReport(staticModel, result, config, true);
+    }
+
+    /**
+     * The same report, with the static row omitted when the features changed:
+     * the committed model was fitted on seven features, so scoring it against a
+     * five-feature run would be a different model, not a comparison.
+     */
+    public static String backtestReport(Model staticModel, Backtest.Result result, Backtest.Config config,
+                                        boolean includeStatic) {
         List<Sample> samples = result.samples();
         int n = samples.size();
         double[] walkForward = result.probabilities();
@@ -243,7 +259,9 @@ public final class Main {
         double positive = 0;
         for (int i = 0; i < n; i++) {
             Sample s = samples.get(i);
-            stat[i] = staticModel.logistic.probability(s.features);
+            if (includeStatic) {
+                stat[i] = staticModel.logistic.probability(s.features);
+            }
             rule[i] = s.features[0] > staticModel.threshold ? 1.0 : 0.0;
             positive += s.label;
         }
@@ -259,7 +277,9 @@ public final class Main {
         out.append(String.format("%-24s %7s %7s %7s %7s %7s %7s %8s%n",
                 "forecast", "AUC", "AP", "Brier", "logLoss", "prec", "recall", "BSS vs rule"));
         out.append(row("walk-forward model", walkForward, labels, rule));
-        out.append(row("static model", stat, labels, rule));
+        if (includeStatic) {
+            out.append(row("static model", stat, labels, rule));
+        }
         out.append(row("rule: yesterday>x", rule, labels, rule));
         out.append(row("climatology", climatology, labels, rule));
 
