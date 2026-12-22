@@ -20,13 +20,13 @@ November. Across that boundary the exceedance base rate nearly doubled (0.268 to
 never saw a high-prevalence month, so it learned a decision boundary that is
 wrong for the holdout and its probabilities saturate near 1.
 
-Held-out October-November, 237 station-days, 118 exceedance days:
+Held-out October to mid-December, 314 station-days, 166 exceedance days:
 
 | forecast | AUC | avg precision | Brier | log loss | precision | recall |
 | --- | --- | --- | --- | --- | --- | --- |
-| logistic model | 0.915 | 0.907 | 0.3085 | 1.6260 | 0.578 | 1.000 |
-| rule: yesterday > 35 | **0.945** | 0.900 | **0.0549** | **1.5156** | 0.949 | 0.941 |
-| climatology (predict the base rate) | 0.500 | 0.328 | 0.2500 | 0.6931 | n/a | 0.000 |
+| logistic model | 0.842 | 0.846 | 0.3252 | 2.7541 | 0.591 | 1.000 |
+| rule: yesterday > 35 | **0.933** | **0.920** | **0.0669** | **1.8479** | **0.939** | 0.934 |
+| climatology (predict the base rate) | 0.500 | 0.447 | 0.2492 | 0.6915 | n/a | 0.000 |
 
 Same three on the training months, where the model looks excellent and the rule
 does not:
@@ -77,28 +77,29 @@ java -cp out exceedance.Main backtest --data data/daily.csv --model models/model
 ```
 
 The default is fixed before any sweeping: trailing 60 days, refit every 7 days,
-recency weights with a 30-day half-life. Same 237 held-out station-days as the
+recency weights with a 30-day half-life. Same 314 held-out station-days as the
 static table:
 
 | forecast | AUC | avg precision | Brier | log loss | precision | recall | Brier skill vs rule |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| walk-forward refit | **0.964** | **0.949** | 0.0554 | **0.2365** | 0.919 | **0.958** | -0.010 |
-| static model | 0.915 | 0.907 | 0.3085 | 1.6260 | 0.578 | 1.000 | -4.625 |
-| rule: yesterday > 35 | 0.945 | 0.919 | **0.0549** | 1.5156 | **0.949** | 0.941 | 0.000 |
-| climatology | 0.500 | 0.420 | 0.2500 | 0.6931 | n/a | 0.000 | -3.558 |
+| walk-forward refit | **0.968** | **0.966** | **0.0584** | **0.2305** | 0.914 | **0.964** | **+0.127** |
+| static model | 0.842 | 0.846 | 0.3252 | 2.7541 | 0.591 | 1.000 | -3.863 |
+| rule: yesterday > 35 | 0.933 | 0.920 | 0.0669 | 1.8479 | **0.939** | 0.934 | 0.000 |
+| climatology | 0.500 | 0.447 | 0.2492 | 0.6915 | n/a | 1.000 | -2.726 |
 
-Refitting recovers everything the static model lost. Log loss falls from 1.626
-to 0.237 and Brier from 0.3085 to 0.0554, so the probabilities mean something
-again instead of sitting at 0.98 for two thirds of the month. On ranking it now
-edges the rule of thumb: AUC 0.964 against 0.945, average precision 0.949
-against 0.919, recall 0.958 against 0.941.
+Refitting recovers everything the static model lost. Log loss falls from 2.754
+to 0.231 and Brier from 0.3252 to 0.0584, so the probabilities mean something
+again instead of sitting near 1 for the whole holdout. On ranking it beats the
+rule of thumb: AUC 0.968 against 0.933, average precision 0.966 against 0.920,
+recall 0.964 against 0.934.
 
-It still does not beat the rule on Brier. The skill score against the rule is
--0.010, which is a hair behind, and precision is 0.919 against 0.949. So the
-honest summary is narrow: refitting turns an unusable probability into a usable
-one and wins the ordering, but on this holdout the one-line rule remains as good
-a probability forecast as the model. That is the finding, and the README keeps
-it rather than reporting only the three metrics the model wins.
+Brier skill against the rule is +0.127, so the refit now beats the one-line rule
+on Brier as well. That was not true when the holdout stopped in November, where
+the same comparison was -0.010; the December rows are what turned it, and the
+forward-test section below shows the same thing on a window no fit had seen. The
+rule still wins precision (0.939 against 0.914), so the honest summary is that
+the refit is the better probability forecast and the rule is the more precise
+alarm.
 
 ### Sensitivity
 
@@ -226,7 +227,7 @@ seasonal terms dominate outside the training window.
 
 ## Tests
 
-102 checks, no framework, one command. They cover CSV parsing and its rejection
+113 checks, no framework, one command. They cover CSV parsing and its rejection
 of malformed rows, the feature windows and warmup, day-of-year arithmetic,
 determinism of training, AUC/AP/Brier/precision/recall/calibration on hand-computed
 cases, the model file round trip, request parsing including every rejection path,
@@ -254,12 +255,11 @@ predicts.
 `exceedance.Main labels` also reports a station-relative label: each station-day
 judged against its own 90th percentile from days before the split, so a station
 that never approaches 35 µg/m³ still contributes a balanced mix. On the same
-holdout it is much worse than the absolute label: AUC 0.666 against 0.915, log
-loss 0.816 against 1.626, and barely better than climatology on Brier. The
-thresholds come from August and September while the holdout's relative
-prevalence is 0.527 against a training prevalence of 0.134, so the same seasonal
-shift bites harder. `docs/labels.md` has the numbers and the reasoning; the
-absolute label stays the default.
+holdout it is much worse than the absolute label: AUC 0.682 against 0.842, log
+loss 0.876 against 2.754 on the same rows. The thresholds come from August and
+September while the holdout's relative prevalence is 0.583 against a training
+prevalence of 0.134, so the same seasonal shift bites harder. `docs/labels.md`
+has the numbers and the reasoning; the absolute label stays the default.
 
 ## Forward test on days nobody looked at
 
@@ -282,6 +282,38 @@ separate 0.0682 from 0.0724, so the default stays at 7 days. Dropping the
 day-of-year terms costs about 0.013 AUC and 0.014 Brier skill, so they earn a
 little rather than a lot once the model refits. `docs/forward-test.md` has the
 protocol, both tables and the caveats.
+
+## Does a station baseline rescue the relative label?
+
+The relative label failed because the model had no way to say "this day is high
+for this station". So the features got one: `--features baseline` replaces the two
+day-of-year terms with the station's own trailing 30-day mean and yesterday's
+ratio to it, same feature count, so the comparison is about content rather than
+capacity.
+
+It helps the absolute label a lot and the relative label not at all:
+
+| label | features | AUC | avg precision | Brier | log loss |
+| --- | --- | --- | --- | --- | --- |
+| absolute: mean > 35 | seasonal | 0.842 | 0.846 | 0.3252 | 2.7541 |
+| absolute: mean > 35 | **baseline** | **0.976** | **0.974** | **0.0658** | **0.2238** |
+| station p90 | seasonal | 0.682 | 0.749 | 0.2754 | 0.8764 |
+| station p90 | baseline | 0.564 | 0.715 | 0.4377 | 1.3865 |
+
+A static fit with a regime anchor is a completely different model: Brier falls
+from 0.3252 to 0.0658 and AUC rises from 0.842 to 0.976. But the relative label
+gets worse, so its problem is not a missing baseline.
+
+And once the model refits, the anchor stops mattering. On the December forward
+window the walk-forward refit gets a Brier skill of +0.303 with seasonal
+features, +0.295 with the baseline and +0.289 with the core five: all within
+noise of each other. Refitting gives the model a current view of the regime, which
+is what the baseline features provide for free to a frozen one.
+
+So the committed model stays on the seasonal features, and the honest
+recommendation for anyone who wants one static fit instead of a refit loop is to
+use `--features baseline`. `docs/station-baseline.md` has both tables and the
+protocol.
 
 ## What I would do next
 
