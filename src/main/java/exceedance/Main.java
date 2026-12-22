@@ -13,7 +13,7 @@ import java.util.Map;
  *   train    --data data/daily.csv --model models/model.txt [--threshold 35] [--split 2026-10-01]
  *   eval     --data data/daily.csv --model models/model.txt [--threshold 35] [--split 2026-10-01]
  *   backtest --data data/daily.csv --model models/model.txt [--split 2026-10-01]
- *            [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--drop-seasonal]
+ *            [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--features core|seasonal|baseline]
  *            [--window 60] [--refit-every 7] [--half-life 30]
  *
  * --start and --end cut the window the backtest predicts over, which is how a
@@ -21,6 +21,7 @@ import java.util.Map;
  * last day the project has looked at and nothing changes except which rows are
  * scored.
  *   labels   --data data/daily.csv [--split 2026-10-01] [--threshold 35] [--percentile 90]
+ *            [--features core|seasonal|baseline]
  *   serve    --model models/model.txt [--port 8080]
  *
  * train fits on every day before the split date and reports the held-out
@@ -92,12 +93,15 @@ public final class Main {
                     System.err.println("--start " + start + " is after --end " + end);
                     System.exit(2);
                 }
-                boolean seasonal = !"true".equals(parsed.get("drop-seasonal", "false"));
-                if (!seasonal) {
+                FeatureSet featureSet = featureSet(parsed);
+                if (featureSet != FeatureSet.SEASONAL) {
                     List<Sample> rebuilt = new ArrayList<>();
-                    for (List<Day> s : series.values()) rebuilt.addAll(Features.build(s, staticModel.threshold, false));
+                    for (List<Day> s : series.values()) {
+                        rebuilt.addAll(Features.build(s, staticModel.threshold, featureSet));
+                    }
                     all = rebuilt;
                 }
+                boolean seasonal = featureSet == FeatureSet.SEASONAL;
                 Backtest.Config config = new Backtest.Config(
                         Integer.parseInt(parsed.get("window", "60")),
                         Integer.parseInt(parsed.get("refit-every", "7")),
@@ -107,19 +111,21 @@ public final class Main {
                     System.err.println("backtest produced no predictions; widen the window or check the data");
                     System.exit(1);
                 }
-                System.out.println(backtestReport(staticModel, result, config, seasonal));
+                System.out.println(backtestReport(staticModel, result, config, seasonal, featureSet));
                 break;
             }
             case "labels": {
                 Map<String, List<Day>> series = Csv.readDaily(data);
+                FeatureSet featureSet = featureSet(parsed);
                 List<Sample> all = new ArrayList<>();
-                for (List<Day> s : series.values()) all.addAll(Features.build(s, threshold));
+                for (List<Day> s : series.values()) all.addAll(Features.build(s, threshold, featureSet));
                 double percentile = Double.parseDouble(parsed.get("percentile", "90"));
                 Map<String, Double> stationThresholds = Labels.stationThresholds(series, split, percentile);
                 if (stationThresholds.isEmpty()) {
                     System.err.println("no station has days before " + split);
                     System.exit(1);
                 }
+                System.out.println("feature set: " + featureSet + " (" + featureSet.count + " features)");
                 System.out.println("station " + percentile + "th percentile from days before " + split + ":");
                 System.out.println("  " + Labels.describe(stationThresholds));
                 System.out.println();
@@ -141,6 +147,14 @@ public final class Main {
                 System.err.println("unknown command: " + command);
                 System.exit(2);
         }
+    }
+
+    /** Reads --features, with --drop-seasonal kept as the older spelling of core. */
+    static FeatureSet featureSet(Args parsed) {
+        if ("true".equals(parsed.get("drop-seasonal", "false"))) {
+            return FeatureSet.CORE;
+        }
+        return FeatureSet.parse(parsed.get("features", "seasonal"));
     }
 
     static List<Sample> before(List<Sample> samples, String split) {
@@ -240,7 +254,7 @@ public final class Main {
      * rule, so a negative number says the forecast is worse than a rule of thumb.
      */
     public static String backtestReport(Model staticModel, Backtest.Result result, Backtest.Config config) {
-        return backtestReport(staticModel, result, config, true);
+        return backtestReport(staticModel, result, config, true, FeatureSet.SEASONAL);
     }
 
     /**
@@ -249,7 +263,7 @@ public final class Main {
      * five-feature run would be a different model, not a comparison.
      */
     public static String backtestReport(Model staticModel, Backtest.Result result, Backtest.Config config,
-                                        boolean includeStatic) {
+                                        boolean includeStatic, FeatureSet featureSet) {
         List<Sample> samples = result.samples();
         int n = samples.size();
         double[] walkForward = result.probabilities();
@@ -272,6 +286,7 @@ public final class Main {
         StringBuilder out = new StringBuilder();
         out.append("== walk-forward backtest\n");
         out.append("config: ").append(config.describe()).append(", ").append(result.refits).append(" fits\n");
+        out.append("features: ").append(featureSet).append(" (").append(featureSet.count).append(")\n");
         out.append(String.format("station-days: %d, exceedance prevalence: %.3f (%d positives)%n",
                 n, prevalence, (int) positive));
         out.append(String.format("%-24s %7s %7s %7s %7s %7s %7s %8s%n",
