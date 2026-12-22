@@ -227,7 +227,7 @@ seasonal terms dominate outside the training window.
 
 ## Tests
 
-113 checks, no framework, one command. They cover CSV parsing and its rejection
+121 checks, no framework, one command. They cover CSV parsing and its rejection
 of malformed rows, the feature windows and warmup, day-of-year arithmetic,
 determinism of training, AUC/AP/Brier/precision/recall/calibration on hand-computed
 cases, the model file round trip, request parsing including every rejection path,
