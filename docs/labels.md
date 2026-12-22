@@ -56,6 +56,10 @@ The honest conclusion: the relative label needs the walk-forward refit to have
 any chance, and probably needs a station baseline feature. The absolute policy
 stays the default, and the committed model is still the absolute one.
 
+That baseline was built and measured afterwards: see `station-baseline.md`. It
+turns the absolute label into a much better static model (Brier 0.3252 to 0.0658)
+and makes the relative label worse, so the second half of the guess was wrong.
+
 ## What is not done
 
 - The backtest still uses absolute labels. Per-fit station thresholds would need
