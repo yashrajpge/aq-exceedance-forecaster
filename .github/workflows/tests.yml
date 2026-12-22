@@ -24,6 +24,14 @@ jobs:
         run: java -cp out exceedance.Main train --data data/daily.csv --model models/model.txt --threshold 35 --split 2026-10-01
       - name: Walk-forward backtest
         run: java -cp out exceedance.Main backtest --data data/daily.csv --model models/model.txt --split 2026-10-01
+      - name: Both labels, every feature set
+        run: |
+          for f in seasonal baseline core; do
+            echo "== $f"
+            java -cp out exceedance.Main labels --data data/daily.csv --split 2026-10-01 --features $f | tee /tmp/labels-$f.log
+            grep -q "absolute: mean > 35" /tmp/labels-$f.log
+            grep -q "station p90" /tmp/labels-$f.log
+          done
       - name: The committed model is reproducible from the committed data
         run: |
           java -cp out exceedance.Main train --data data/daily.csv --model /tmp/fresh.txt --threshold 35 --split 2026-10-01 > /tmp/train.log
