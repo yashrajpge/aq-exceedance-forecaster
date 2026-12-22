@@ -19,6 +19,8 @@ public final class Features {
     public static final int COUNT = 7;
     /** Feature count without the two day-of-year terms. */
     public static final int COUNT_NO_SEASONAL = 5;
+    /** Days behind the station baseline; shorter series use what they have. */
+    public static final int BASELINE_DAYS = 30;
 
     private Features() {}
 
@@ -27,7 +29,7 @@ public final class Features {
     }
 
     public static List<Sample> build(List<Day> series, double threshold) {
-        return build(series, threshold, true);
+        return build(series, threshold, FeatureSet.SEASONAL);
     }
 
     /**
@@ -39,19 +41,39 @@ public final class Features {
      * walk-forward numbers move.
      */
     public static List<Sample> build(List<Day> series, double threshold, boolean seasonal) {
+        return build(series, threshold, seasonal ? FeatureSet.SEASONAL : FeatureSet.CORE);
+    }
+
+    /**
+     * Builds samples for one feature set.
+     *
+     * The baseline pair is the station's own trailing 30-day mean and yesterday's
+     * ratio to it. The window falls back to whatever the series has (never fewer
+     * than {@link #WARMUP_DAYS}), so a station with four months of history still
+     * gets a baseline instead of losing its early days.
+     */
+    public static List<Sample> build(List<Day> series, double threshold, FeatureSet set) {
         List<Sample> samples = new ArrayList<>();
         for (int i = WARMUP_DAYS; i < series.size(); i++) {
             Day target = series.get(i);
-            double[] x = new double[count(seasonal)];
+            double[] x = new double[set.count];
             x[0] = mean(series, i - 1, 1);
             x[1] = mean(series, i - 1, 3);
             x[2] = mean(series, i - 1, 7);
             x[3] = max(series, i - 1, 7);
             x[4] = mean(series, i - 8, 7);
-            if (seasonal) {
+            if (set == FeatureSet.SEASONAL) {
                 int dayOfYear = dayOfYear(target.date);
                 x[5] = Math.sin(2 * Math.PI * dayOfYear / 365.0);
                 x[6] = Math.cos(2 * Math.PI * dayOfYear / 365.0);
+            }
+            if (set == FeatureSet.BASELINE) {
+                int from = Math.max(0, i - BASELINE_DAYS);
+                double baseline = 0;
+                for (int k = from; k < i; k++) baseline += series.get(k).mean;
+                baseline /= (i - from);
+                x[5] = baseline;
+                x[6] = baseline > 0 ? x[0] / baseline : 1.0;
             }
             int label = target.mean > threshold ? 1 : 0;
             samples.add(new Sample(x, label, target.station, target.date, target.mean));
