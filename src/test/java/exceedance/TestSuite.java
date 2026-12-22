@@ -59,6 +59,7 @@ public final class TestSuite {
         seasonalFeaturesCanBeDropped();
         baselineFeaturesDescribeTheStationsOwnRegime();
         featureSetsParseAndReportTheirWidth();
+        labelComparisonSizesItsModelFromTheSamples();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -579,6 +580,40 @@ public final class TestSuite {
     }
 
     // --- tiny harness ---------------------------------------------------------
+
+    static List<Sample> narrow(List<Sample> samples, int width) {
+        List<Sample> out = new ArrayList<>();
+        for (Sample s : samples) {
+            out.add(new Sample(java.util.Arrays.copyOf(s.features, width), s.label, s.station, s.date, s.target));
+        }
+        return out;
+    }
+
+    static void labelComparisonSizesItsModelFromTheSamples() {
+        List<Sample> seven = datedSamples(40, "2026-09-10");
+        List<Sample> five = narrow(seven, Features.COUNT_NO_SEASONAL);
+        check("width: empty samples report zero", Features.width(new ArrayList<>()) == 0);
+        check("width: seven-feature samples", Features.width(seven) == Features.COUNT);
+        check("width: five-feature samples", Features.width(five) == Features.COUNT_NO_SEASONAL);
+
+        String seasonal = Main.labelComparison("absolute: mean > 35", seven, "2026-10-01");
+        check("labels: the comparison names the width it trained", seasonal.contains("features: 7"));
+        check("labels: the comparison reports a model", seasonal.contains("logistic model"));
+
+        // This sized its model from Features.COUNT and indexed past the end of a
+        // five-wide sample, which crashed `labels --features core`.
+        String core = Main.labelComparison("absolute: mean > 35", five, "2026-10-01");
+        check("labels: a five-feature comparison runs", core.contains("features: 5"));
+        check("labels: a five-feature comparison reports a model", core.contains("logistic model"));
+
+        boolean rejected = false;
+        try {
+            new Logistic(Features.COUNT).train(five, 0.5, 10, 1e-3);
+        } catch (IllegalArgumentException e) {
+            rejected = e.getMessage().contains("features");
+        }
+        check("logistic: a model refuses samples of another width", rejected);
+    }
 
     private static void check(String name, boolean condition) {
         if (condition) {
