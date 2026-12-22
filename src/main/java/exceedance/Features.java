@@ -28,6 +28,24 @@ public final class Features {
         return seasonal ? COUNT : COUNT_NO_SEASONAL;
     }
 
+    /**
+     * The width of the samples' feature vectors. Sizing a model from a constant
+     * is only safe for the set that constant describes; a caller that ran the
+     * five-feature set through {@code new Logistic(COUNT)} indexed past the end
+     * of the first sample.
+     */
+    public static int width(List<Sample> samples) {
+        if (samples.isEmpty()) return 0;
+        int width = samples.get(0).features.length;
+        for (Sample s : samples) {
+            if (s.features.length != width) {
+                throw new IllegalArgumentException(
+                        "samples disagree on feature count: " + width + " and " + s.features.length);
+            }
+        }
+        return width;
+    }
+
     public static List<Sample> build(List<Day> series, double threshold) {
         return build(series, threshold, FeatureSet.SEASONAL);
     }
