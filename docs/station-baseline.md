@@ -30,10 +30,21 @@ java -cp out exceedance.Main labels --data data/daily.csv --split 2026-10-01 --f
 
 | label | features | AUC | avg precision | Brier | log loss |
 | --- | --- | --- | --- | --- | --- |
+| absolute: mean > 35 | core (5) | 0.973 | 0.969 | 0.0605 | 0.2176 |
 | absolute: mean > 35 | seasonal | 0.842 | 0.846 | 0.3252 | 2.7541 |
 | absolute: mean > 35 | **baseline** | **0.976** | **0.974** | **0.0658** | **0.2238** |
+| station p90 | core (5) | 0.519 | 0.679 | 0.4482 | 1.4639 |
 | station p90 | seasonal | 0.682 | 0.749 | 0.2754 | 0.8764 |
 | station p90 | baseline | 0.564 | 0.715 | 0.4377 | 1.3865 |
+
+The core row is the control, and it is the uncomfortable one for the committed
+model: five features without any day-of-year term reach AUC 0.973 and Brier 0.0605
+on the absolute label, better than the seasonal features' 0.842 and 0.3252. The
+seasonal terms are not what makes the static fit work, and on this split they
+make it worse. The committed model keeps them because the walk-forward refit was
+measured with them and they cost nothing there (see the forward window below);
+the honest reading is that the static comparison's gain comes from dropping the
+day-of-year terms, not from the station baseline specifically.
 
 Walk-forward refit, December forward window (77 station-days no fit had seen):
 
@@ -46,8 +57,9 @@ Walk-forward refit, December forward window (77 station-days no fit had seen):
 ## What it says
 
 **The diagnosis was right about the absolute label and wrong about the relative
-one.** A frozen model with a regime anchor is a completely different model: Brier
-0.3252 to 0.0658, AUC 0.842 to 0.976. The static fit's problem was never that it
+one.** A frozen model without day-of-year terms is a completely different model:
+Brier 0.3252 to 0.0605, AUC 0.842 to 0.973, and the station baseline lands in the
+same place (0.0658 and 0.976) rather than clearly ahead of it. The static fit's problem was never that it
 lacked information about recent levels; it was that it had no way to know what
 "high" means for the station in front of it. A trailing baseline is that way.
 
@@ -64,9 +76,10 @@ loop gives the model a current view of the regime every week, which is exactly
 what the baseline features hand a frozen model.
 
 So the committed model stays on the seasonal features and the default stays a
-refit loop. The practical recommendation is narrow and worth stating: if someone
-wants a single static model rather than a refit, `--features baseline` is worth
-0.26 of Brier and 0.13 of AUC over the seasonal features on the same holdout.
+refit loop. The practical recommendation is narrow: if someone wants a single
+static model rather than a refit, drop the day-of-year terms. `--features core`
+and `--features baseline` both land near Brier 0.06 against the seasonal
+features' 0.33, and core needs no extra state to compute.
 
 ## Caveats
 
