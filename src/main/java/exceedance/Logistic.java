@@ -44,6 +44,10 @@ public final class Logistic {
         }
         int n = samples.size();
         int d = mu.length;
+        if (samples.get(0).features.length != d) {
+            throw new IllegalArgumentException("model has " + d + " features, samples have "
+                    + samples.get(0).features.length);
+        }
         double total = 0;
         for (double w : sampleWeights) {
             if (w < 0) throw new IllegalArgumentException("negative sample weight");
