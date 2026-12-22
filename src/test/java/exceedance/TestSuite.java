@@ -57,6 +57,8 @@ public final class TestSuite {
         relabellingUsesTheSamplesOwnDay();
         labelPoliciesChangeThePrevalence();
         seasonalFeaturesCanBeDropped();
+        baselineFeaturesDescribeTheStationsOwnRegime();
+        featureSetsParseAndReportTheirWidth();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -536,6 +538,44 @@ public final class TestSuite {
                 full.get(0).features[0] == lean.get(0).features[0]
                         && full.get(0).features[4] == lean.get(0).features[4]);
         check("features: labels do not depend on the seasonal switch", full.get(0).label == lean.get(0).label);
+    }
+
+
+    static void baselineFeaturesDescribeTheStationsOwnRegime() {
+        List<Day> series = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            series.add(new Day("s", Dates.plusDays("2026-09-01", i), 10 + (i % 2) * 10)); // 10,20,10,20,...
+        }
+        List<Sample> samples = Features.build(series, 15, FeatureSet.BASELINE);
+        check("baseline: seven features", samples.get(0).features.length == 7);
+        Sample first = samples.get(0); // target day index 14
+        double expected = 0;
+        for (int k = 0; k < 14; k++) expected += series.get(k).mean;
+        expected /= 14;
+        check("baseline: trailing mean over what exists", Math.abs(first.features[5] - expected) < 1e-9);
+        check("baseline: ratio is yesterday over the baseline",
+                Math.abs(first.features[6] - first.features[0] / expected) < 1e-9);
+        Sample late = samples.get(samples.size() - 1);
+        int targetIndex = series.size() - 1;
+        int from = Math.max(0, targetIndex - Features.BASELINE_DAYS);
+        double windowed = 0;
+        for (int k = from; k < targetIndex; k++) windowed += series.get(k).mean;
+        windowed /= (targetIndex - from);
+        check("baseline: a long series uses the full trailing window",
+                Math.abs(late.features[5] - windowed) < 1e-9);
+        check("baseline: labels do not depend on the feature set",
+                Features.build(series, 15, FeatureSet.CORE).get(0).label == first.label);
+    }
+
+    static void featureSetsParseAndReportTheirWidth() {
+        check("feature sets: core is five", FeatureSet.CORE.count == 5);
+        check("feature sets: seasonal is seven", FeatureSet.SEASONAL.count == 7);
+        check("feature sets: baseline is seven too, so the comparison is about content",
+                FeatureSet.BASELINE.count == 7);
+        check("feature sets: parse by name", FeatureSet.parse("baseline") == FeatureSet.BASELINE);
+        check("feature sets: parse is case-insensitive", FeatureSet.parse("CORE") == FeatureSet.CORE);
+        check("feature sets: an unknown name is rejected",
+                throwsIllegal(() -> FeatureSet.parse("kitchen-sink")));
     }
 
     // --- tiny harness ---------------------------------------------------------
