@@ -217,11 +217,12 @@ public final class Main {
         for (Sample s : test) testPositive += s.label;
         StringBuilder out = new StringBuilder();
         out.append("== ").append(name).append('\n');
+        out.append(String.format("features: %d%n", Features.width(train)));
         out.append(String.format("train %d rows, prevalence %.3f; holdout %d rows, prevalence %.3f%n",
                 train.size(), train.isEmpty() ? 0 : (double) trainPositive / train.size(),
                 test.size(), test.isEmpty() ? 0 : (double) testPositive / test.size()));
         if (train.isEmpty() || test.isEmpty()) return out.append("not enough data to compare\n").toString();
-        Logistic logistic = new Logistic(Features.COUNT).train(train, 0.5, 4000, 1e-3);
+        Logistic logistic = new Logistic(Features.width(train)).train(train, 0.5, 4000, 1e-3);
         Model model = new Model(Double.NaN, logistic, "label comparison: " + name);
         double[] probs = new double[test.size()];
         int[] labels = new int[test.size()];
