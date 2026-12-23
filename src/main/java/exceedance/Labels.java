@@ -52,6 +52,67 @@ public final class Labels {
         return thresholds;
     }
 
+    /**
+     * A p-th percentile per station per day, from that station's trailing window
+     * of days strictly before the day being labelled.
+     *
+     * The frozen form above computes one number per station from everything before
+     * a fit boundary, which is a statement about a season: on the committed data
+     * the relative label is 0.134 before the boundary and 0.583 after it. A
+     * rolling threshold moves with the station, so the question stays "is this day
+     * unusual for this station now" and the prevalence does not drift by
+     * construction.
+     *
+     * A station with fewer days in its history than the window uses what it has;
+     * a day with no earlier day at all is absent from the result, and relabelling
+     * against it fails rather than silently using zero.
+     */
+    public static Map<String, Map<String, Double>> rollingThresholds(Map<String, List<Day>> series,
+                                                                    double percentile, int windowDays) {
+        if (percentile <= 0 || percentile > 100) {
+            throw new IllegalArgumentException("percentile must be in (0, 100], got " + percentile);
+        }
+        if (windowDays <= 0) {
+            throw new IllegalArgumentException("window must be positive, got " + windowDays);
+        }
+        Map<String, Map<String, Double>> out = new HashMap<>();
+        for (Map.Entry<String, List<Day>> entry : series.entrySet()) {
+            List<Day> days = new ArrayList<>(entry.getValue());
+            days.sort((a, b) -> a.date.compareTo(b.date));
+            Map<String, Double> byDate = new HashMap<>();
+            for (int i = 0; i < days.size(); i++) {
+                int from = Math.max(0, i - windowDays);
+                if (from == i) continue; // no earlier day to measure against
+                List<Double> values = new ArrayList<>(i - from);
+                for (int k = from; k < i; k++) values.add(days.get(k).mean);
+                values.sort(Double::compareTo);
+                int index = (int) Math.round(percentile / 100.0 * (values.size() - 1));
+                index = Math.max(0, Math.min(values.size() - 1, index));
+                byDate.put(days.get(i).date, values.get(index));
+            }
+            if (!byDate.isEmpty()) out.put(entry.getKey(), byDate);
+        }
+        return out;
+    }
+
+    /** Re-labels samples against a per-station, per-day threshold. */
+    public static List<Sample> relativeRolling(List<Sample> samples,
+                                               Map<String, Map<String, Double>> thresholds) {
+        List<Sample> out = new ArrayList<>(samples.size());
+        for (Sample s : samples) {
+            Map<String, Double> byDate = thresholds.get(s.station);
+            Double threshold = byDate == null ? null : byDate.get(s.date);
+            if (threshold == null) {
+                throw new IllegalStateException("no rolling threshold for station " + s.station + " on " + s.date);
+            }
+            if (Double.isNaN(s.target)) {
+                throw new IllegalStateException("sample " + s.station + " " + s.date + " has no target mean");
+            }
+            out.add(new Sample(s.features, s.target > threshold ? 1 : 0, s.station, s.date, s.target));
+        }
+        return out;
+    }
+
     /** Re-labels samples against per-station thresholds, using each sample's own day. */
     public static List<Sample> relative(List<Sample> samples, Map<String, Double> thresholds) {
         List<Sample> out = new ArrayList<>(samples.size());
