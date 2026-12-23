@@ -133,6 +133,14 @@ public final class Main {
                         Labels.absolute(all, threshold), split));
                 System.out.println(labelComparison("station p" + (int) percentile,
                         Labels.relative(all, stationThresholds), split));
+                int window = Integer.parseInt(parsed.get("rolling", "0"));
+                if (window > 0) {
+                    Map<String, Map<String, Double>> rolling =
+                            Labels.rollingThresholds(series, percentile, window);
+                    List<Sample> relabelled = Labels.relativeRolling(all, rolling);
+                    System.out.println(labelComparison("station p" + (int) percentile
+                            + " rolling " + window + "d", relabelled, split));
+                }
                 break;
             }
             case "serve": {
