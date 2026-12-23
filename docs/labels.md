@@ -67,3 +67,39 @@ and makes the relative label worse, so the second half of the guess was wrong.
   repo's issues.
 - A station-relative model cannot be served as it stands: the model file has one
   `threshold` line, not a table of per-station levels.
+
+## A rolling threshold, and what it fixes
+
+The frozen percentile has a defect that is not about the model: it is computed
+once, from the days before the split, and then applied to a later season. On the
+committed data the relative label is 0.134 positive in the 157 training
+station-days and 0.583 in the 314 held-out ones. A model cannot be judged on a
+label whose base rate moves by a factor of four between the two sides of the
+split.
+
+`--rolling N` labels each station-day against the p90 of that station's trailing
+N days, using only days strictly before the day itself:
+
+```
+java -cp out exceedance.Main labels --data data/daily.csv --split 2026-10-01 --rolling 30
+```
+
+| label | prevalence train | prevalence holdout | AUC | AP | Brier | log loss |
+| --- | --- | --- | --- | --- | --- | --- |
+| station p90, frozen | 0.134 | 0.583 | 0.682 | 0.749 | 0.2754 | 0.8764 |
+| station p90, rolling 30d | 0.255 | 0.217 | 0.654 | 0.396 | **0.1636** | **0.5208** |
+| absolute: mean > 35 | 0.268 | 0.529 | 0.842 | 0.846 | 0.3252 | 2.7541 |
+
+The drift is gone: 0.255 against 0.217 instead of 0.134 against 0.583. Brier and
+log loss improve by a third, and the model now beats climatology on Brier
+(0.1636 against 0.1697) instead of losing to it badly. AUC does not improve, and
+that is the honest limit of this change: the rolling label is a well-posed
+question that this feature set answers no better than the frozen one did, at
+about 0.65.
+
+So the relative label is no longer broken, and it is still much weaker than the
+absolute label, which reaches 0.842 with the same features on the same rows. The
+default stays absolute. `--rolling` exists so the relative policy can be
+evaluated on a label that means the same thing on both sides of the split, and
+`docs/station-baseline.md` is the reason not to expect the feature sets to close
+the remaining gap.
