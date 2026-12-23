@@ -60,6 +60,7 @@ public final class TestSuite {
         baselineFeaturesDescribeTheStationsOwnRegime();
         featureSetsParseAndReportTheirWidth();
         labelComparisonSizesItsModelFromTheSamples();
+        rollingThresholdsUseOnlyTheWindowBeforeTheDay();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -613,6 +614,54 @@ public final class TestSuite {
             rejected = e.getMessage().contains("features");
         }
         check("logistic: a model refuses samples of another width", rejected);
+    }
+
+    static Map<String, List<Day>> rollingSeries() {
+        Map<String, List<Day>> series = new java.util.LinkedHashMap<>();
+        List<Day> days = new ArrayList<>();
+        double[] means = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
+        for (int i = 0; i < means.length; i++) {
+            days.add(new Day("a", "2026-09-" + String.format("%02d", i + 1), means[i]));
+        }
+        series.put("a", days);
+        return series;
+    }
+
+    static void rollingThresholdsUseOnlyTheWindowBeforeTheDay() {
+        Map<String, List<Day>> series = rollingSeries();
+        Map<String, Map<String, Double>> rolling = Labels.rollingThresholds(series, 90, 3);
+        Map<String, Double> byDate = rolling.get("a");
+        check("rolling: the first day has no threshold", !byDate.containsKey("2026-09-01"));
+        check("rolling: the second day uses the first day only", byDate.get("2026-09-02") == 10.0);
+        // Three days of window: 10, 20, 30 for 2026-09-04; p90 by nearest rank is 30.
+        check("rolling: the window is the trailing three days", byDate.get("2026-09-04") == 30.0);
+        check("rolling: the window moves with the day", byDate.get("2026-09-10") == 90.0);
+        check("rolling: every day after the first has a threshold", byDate.size() == 9);
+
+        // A station with fewer days than the window uses what it has.
+        Map<String, List<Day>> shortSeries = new java.util.LinkedHashMap<>();
+        List<Day> two = new ArrayList<>();
+        two.add(new Day("b", "2026-09-01", 5));
+        two.add(new Day("b", "2026-09-02", 15));
+        shortSeries.put("b", two);
+        Map<String, Map<String, Double>> shortRolling = Labels.rollingThresholds(shortSeries, 90, 30);
+        check("rolling: a short station still gets a threshold", shortRolling.get("b").get("2026-09-02") == 5.0);
+
+        boolean rejected = false;
+        try {
+            Labels.rollingThresholds(series, 90, 0);
+        } catch (IllegalArgumentException e) {
+            rejected = true;
+        }
+        check("rolling: a window of zero days is rejected", rejected);
+
+        List<Sample> samples = new ArrayList<>();
+        double[] x = {1, 1, 1, 1, 1, 0, 0};
+        samples.add(new Sample(x, 0, "a", "2026-09-02", 20));
+        samples.add(new Sample(x, 0, "a", "2026-09-04", 25));
+        List<Sample> relabelled = Labels.relativeRolling(samples, rolling);
+        check("rolling: a day above its threshold is positive", relabelled.get(0).label == 1);
+        check("rolling: a day below its threshold is negative", relabelled.get(1).label == 0);
     }
 
     private static void check(String name, boolean condition) {
